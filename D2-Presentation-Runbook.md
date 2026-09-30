@@ -14,7 +14,7 @@ One page to run the 20–30 minute check from. Segments follow the order of the 
 ## T-30 minutes: checklist
 
 - [ ] `git pull` on `main`; `docker compose down -v && docker compose up --build -d` for a clean seed (about 2 minutes). Check `docker compose ps` shows every container healthy and the gateway up.
-- [ ] `node scripts/uat/uat-d2-api.mjs` passes except the known seven (A0, A3-style gaps, A6, A8, A10, A11, S8); if anything else fails, stop and fix.
+- [ ] `node scripts/uat/uat-d2-api.mjs` passes except the known six (A0, A6, A8, A10, A11, S8; verified 57/63 on 30 Sep); if anything else fails, stop and fix.
 - [ ] Browser tabs open, in this order: this page; [[D2 Diagrams]]; `http://localhost:5174/` logged in as `admin@nus.edu.sg`; `http://localhost/` logged in as `alice@u.nus.edu` in a **second browser or private window** (two logins in one browser share cookies); Postman with `tests/postman/` loaded, or a terminal with the commands from [[D2 Demo Script]] §7.
 - [ ] Browser zoom at 125 % or more; DevTools closed unless showing headers.
 - [ ] Mobile view ready: DevTools device toolbar at 390 × 844 on the admin tab, or a phone on the same Wi-Fi pointing at the laptop's IP (`:5174`).

@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
-Scope: Evidence summary compiled from the team's local docs/evidence/d2/README.md (run of 2026-09-26, re-run 2026-09-28 on main @ f0ee632) and scripts/uat/. Results only, no interpretation.
+Scope: Evidence summary compiled from the team's local docs/evidence/d2/README.md and today's re-run of all suites on main @ 57cf5c2 (2026-09-30) with a database inspection. Results only, no interpretation.
 Author review: <to be completed by Reallyeasy1>
 -->
 
@@ -13,16 +13,19 @@ How the D2 acceptance checks were verified, and where the results are. The detai
 
 ## Runs
 
-| Suite | What it is | Last recorded result |
-|---|---|---|
-| `node scripts/uat/uat-d2-api.mjs` | 63 API checks through the gateway and directly to `:8002` | 56/63 on `main` @ f0ee632 (26 and 28 Sep 2026) |
-| `node scripts/uat/uat-d2-ui.mjs` | 29 browser checks with Playwright: admin portal at 1440 px and 390 px, student app | 29/29 |
-| `npm run test:d2` | the repository's end-to-end contract suite | 40/44 then; the 4 failures were stale 501 assertions, since rewritten in PR #93 |
-| API with both UI containers stopped | `GET /api/suppliers` and `POST /api/auth/login` through the gateway | 200 |
+| Suite | What it is | 2026-09-30 on `main` @ 57cf5c2 (fresh volume) | 2026-09-26/28 on f0ee632 |
+|---|---|---|---|
+| `node scripts/uat/uat-d2-api.mjs` | 63 API checks through the gateway and directly to `:8002` | **57/63** | 56/63 |
+| `node scripts/uat/uat-d2-ui.mjs` | 30 browser checks with Playwright: admin portal at 1440 px and 390 px, student app | **30/30** | 29/29 |
+| `npm run test:d2` | the repository's end-to-end contract suite | **56/56** | 40/44 (stale assertions since fixed) |
+| `npm test` | 139 unit tests, no database | **139/139** | did not exist |
+| API with both UI containers stopped | `GET /api/suppliers` and `POST /api/auth/login` through the gateway | not repeated | 200 |
 
-The seven API failures were the open gaps at the time, not test bugs: disabled account can still log in (A6, A11), self-disable allowed (A8), non-UUID id returns 500 (A10), promotion not implemented (A3, implemented since #93), byte-order name sort (S8), `GET /api/users` without a trailing slash is a 301 (A0).
+The six API failures on 30 Sep are the documented gaps, not test bugs: `GET /api/users` without a trailing slash is a 301 (A0), a disabled account can still log in and its sessions keep working (A6, A11), an admin can disable their own account (A8), a non-UUID id returns 500 (A10), byte-order name sort (S8). A3 (promotion) passes since #93.
 
-These runs predate PRs #92–#94, #93, #98 and #99. Re-run all three after pulling `main` and before the demo; the commands are below and in [[Testing and Evidence]].
+Database checked on the same run: both services' migrations applied on boot; `users` has the three seed accounts with scrypt hashes and case-insensitive unique indexes; `suppliers` has 21 rows, 21 distinct codes, no blank building or floor, no duplicates under the uniqueness index; `order_db` and `credit_db` have no tables. One data defect: the seed CSV is Windows-1252 encoded, so "Prince George's Park" for SUP-013 and SUP-018 is stored with the control character U+0092 in place of the apostrophe.
+
+Set-up note from the run: a `rabbitmq_data` volume left by an earlier Docker version made RabbitMQ exit with an `.erlang.cookie` permission error; removing the volume fixed it. The gateway returned 502 for about 30 s after the services were restarted individually, until their healthchecks passed.
 
 ## Results per D2 acceptance check (D2 plan §5)
 
