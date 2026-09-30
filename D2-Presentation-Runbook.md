@@ -9,7 +9,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # D2 Presentation runbook
 
-One page to run the 20–30 minute check from. Segments follow the order of the D2 instructions so the mentor can tick them off. Facts and demo steps are on the linked pages; the "why" column is the team's to fill before tomorrow.
+One page to run the 20–30 minute check from. Segments follow the order of the D2 instructions so the mentor can tick them off. Facts and demo steps are on the linked pages; the "why" column names the decision record whose statement is the team's answer; four questions (2c, 5b, 6b, 6c) still have none.
 
 ## T-30 minutes: checklist
 

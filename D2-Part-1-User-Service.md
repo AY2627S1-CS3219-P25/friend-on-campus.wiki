@@ -32,7 +32,11 @@ Each question has three parts. **Facts**: what the code does, with the UAT check
 
 **Team's answer**
 
-_Team to answer — not yet written. Add it here or in the decision record._
+> For two roles, user have courier and requester, and admin is basically in charge of ensuring that the platforms run well, essentially keeping track of the transactions, orders, etc.
+>
+> — Reallyeasy1, 2026-09-28 (the team's answer; recorded in the decision record linked above)
+
+Note for the presenter: the code has one `STUDENT` role for both courier and requester, and order tracking is not built yet; say so if asked.
 
 ### 1c. Each role's capabilities
 
@@ -72,7 +76,9 @@ Open: guests can read the supplier directory, while the D2 plan permission matri
 
 **Team's answer** — the PDF asks for the nature of the user data, expected query patterns and scalability requirements.
 
-_Team to answer — not yet written. Add it here or in the decision record._
+> for database choice, we picked PostgreSQL as it is ACID and can support concurrency, other decisions include MongoDB, MySQL, SQlite.
+>
+> — Reallyeasy1, 2026-09-28 (the team's answer; recorded in the decision record linked above)
 
 ### 2b. Concrete schema
 
@@ -153,7 +159,11 @@ See also [[Authentication and Roles]] and [[User Service]].
 
 **Team's answer** — the PDF asks you to justify why this approach suits FoC.
 
-_Team to answer — not yet written. Add it here or in the decision record._
+> As for token based auth, we decided to go with a common middleware for every service that they can use to verify whether they are admin or user and then also have the session auth by the api gateway, rather than make a call at the user service every time to reduce single point of failure.
+>
+> — Reallyeasy1, 2026-09-28 (the team's answer; recorded in the decision record linked above)
+
+Note for the presenter: on `main` the gateway does not authenticate; each service verifies the token itself. The gateway model is PR #97, not yet merged.
 
 ### 3c. Live demonstration
 
@@ -228,7 +238,9 @@ Promotion is implemented; the last-administrator cases are not guarded (conflict
 
 **Team's answer** — the PDF asks how the process is controlled and secured.
 
-_Team to answer — not yet written. Add it here or in the decision record._
+> As for admin story, well we wanted to have an admin that everyone can log in to and is reproducible across different machines so we try and keep this consistent
+>
+> — Reallyeasy1, 2026-09-28 (the team's answer; recorded in the decision record linked above)
 
 ### 6b. How does a user get promoted?
 

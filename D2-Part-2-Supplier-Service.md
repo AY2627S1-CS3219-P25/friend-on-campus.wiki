@@ -27,7 +27,9 @@ See also [[Data Model]] and [[Supplier Service]].
 
 **Team's answer** — the PDF asks about structured vs flexible data, query patterns and scalability.
 
-_Team to answer — not yet written. Add it here or in the decision record._
+> for database choice, we picked PostgreSQL as it is ACID and can support concurrency, other decisions include MongoDB, MySQL, SQlite.
+>
+> — Reallyeasy1, 2026-09-28 (the team's answer; recorded in the decision record linked above)
 
 ### 1b. Concrete schema
 

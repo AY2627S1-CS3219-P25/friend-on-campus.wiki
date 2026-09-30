@@ -24,11 +24,11 @@ Built on `main` @ `43ce6f0` (30 Sep 2026). PR #97, which replaces the authentica
 |---|---|---|---|
 | 0 | Presentation runbook: T-30 checklist, running order with minutes, what to say and show per segment, likely questions, fallback | [[D2 Presentation Runbook]] | ready; timings are a proposal |
 | 1 | Live demo script: set-up, step-by-step calls and screens with expected results | [[D2 Demo Script]] (with copy-paste commands in §7) | ready; re-run the evidence suites on the current `main` first |
-| 2 | Part 1, User Service: the six question groups with facts, what to show, and the team's answers | [[D2 Part 1 User Service]] | facts complete; 8 "why" answers to write |
-| 3 | Part 2, Supplier Service: the five question groups | [[D2 Part 2 Supplier Service]] | facts complete; 1 "why" answer to write |
+| 2 | Part 1, User Service: the six question groups with facts, what to show, and the team's answers | [[D2 Part 1 User Service]] | facts complete; 4 answers given (statements 0001–0004), 4 slots open: 2c, 5b, 6b, 6c |
+| 3 | Part 2, Supplier Service: the five question groups | [[D2 Part 2 Supplier Service]] | facts complete; answer given (statement 0001) |
 | 4 | Diagrams: component, both schemas, login sequence, supplier-write sequence (Mermaid here, PlantUML in the repo) | [[D2 Diagrams]] | ready |
 | 5 | Evidence: UAT and test-suite results, check IDs, how to reproduce | [[D2 Evidence]] | recorded on `f0ee632`; re-run pending |
-| 6 | Design decisions: the four records, the authors' statements, what is still to be written | [[D2 Design Decisions]] | 4 records scaffolded; reasoning sections empty |
+| 6 | Design decisions: the four records, the authors' statements, what is still to be written | [[D2 Design Decisions]] | 4 statements confirmed as the team's answers; reasoning sections of the records empty |
 | 7 | Screenshots of every UI state from the recorded run, as a fallback | [[D2 Screenshots]] | from f0ee632; Users page predates #93 |
 
 Supporting reference pages, not D2-specific: [[Architecture]], [[Authentication and Roles]], [[Data Model]], [[User Service]], [[Supplier Service]], [[Frontend Apps]], [[Testing and Evidence]].
@@ -53,7 +53,7 @@ Repository copies: [`docs/d2-question-guide.md`](https://github.com/AY2627S1-CS3
 
 ## Open items before the demo
 
-1. Write the nine "why" answers ([[D2 Design Decisions]] lists them) into the decision records, then into the Part 1 / Part 2 pages.
+1. Four "why" slots still have no statement: credentials (2c), profile protection (5b), promotion workflow (6b), last-admin edge cases (6c). [[D2 Design Decisions]] lists them.
 2. Settle the two places where a recorded statement differs from the code: gateway session auth (0002) and role naming and scope (0003).
 3. Re-run `uat-d2-api`, `uat-d2-ui` and `test:d2` on the current `main` and update [[D2 Evidence]].
 4. Decide the role-lifecycle edge cases the PDF names: an admin deleting or disabling their own account, and the last admin. Today both are allowed and nothing counts remaining admins.
