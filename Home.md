@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
-Scope: Wrote this wiki page from the repository docs on main @ 6dc22a6 (CLAUDE.md, docs/, README.md). Facts as built; the repo docs are the source of truth and this page links to them. No rationale or design content.
+Scope: Wrote this wiki page from the repository docs on main @ 6dc22a6; 2026-09-30 later: page index extended (CLAUDE.md, docs/, README.md). Facts as built; the repo docs are the source of truth and this page links to them. No rationale or design content.
 Author review: <to be completed by Reallyeasy1>
 -->
 
@@ -17,9 +17,18 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 |---|---|
 | [[Getting Started]] | How to run the stack locally, seed accounts, ports, common pitfalls |
 | [[Architecture]] | The components as built, what is real and what is still a mock |
-| [[Services]] | Each service's routes and data in one table |
-| [[Authentication and Roles]] | How login works, what each role can do |
+| [[Services]] | Every route of every service in one place |
+| [[User Service]] | Configuration, full API with examples, data, security details, behaviour |
+| [[Supplier Service]] | Configuration, query parameters, duplicate rule, data, seed |
+| [[Mock Services]] | Order, Credit and Notification as they are today |
+| [[Data Model]] | Both schemas with indexes and migrations |
+| [[Authentication and Roles]] | How login works, what each role can do, admin lifecycle |
+| [[Frontend Apps]] | Student app and admin portal, screen by screen |
+| [[Deployment and Configuration]] | Containers, healthchecks, gateway routes, environment variables |
+| [[Testing and Evidence]] | The three suites, how to run them, where results are recorded |
 | [[Milestone D2]] | What D2 asks for, where the project stands, how to demo it |
+| [[Decisions and Open Questions]] | Decision records, conflicts between documents and code |
+| [[Roadmap]] | Milestones, open pull requests, issue map, known gaps |
 | [[Team Conventions]] | AI usage policy, branches, pull-request rules, where decisions are recorded |
 
 ## Where the detail lives

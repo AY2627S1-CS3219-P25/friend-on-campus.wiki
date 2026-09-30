@@ -59,6 +59,8 @@ The seed runs on every container boot and resets these three accounts' username,
 
 ## Pitfalls seen so far
 
+More on containers, ports, env vars and the gateway: [[Deployment and Configuration]]. Running the test suites: [[Testing and Evidence]].
+
 - **`.env` missing keys:** `docker compose up` refuses to start until `.env` holds `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY`.
 - **Ports taken:** a native PostgreSQL or RabbitMQ on 5432 / 5672 blocks the containers; use a compose override that maps them elsewhere.
 - **502 from `/api/*` after restarting one service:** nginx caches container addresses. Restart the gateway too, or the whole stack.

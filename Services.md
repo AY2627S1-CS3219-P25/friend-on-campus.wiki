@@ -7,7 +7,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # Services
 
-Detail pages: [`docs/services/user-service.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/services/user-service.md), [`docs/services/supplier-service.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/services/supplier-service.md). Contracts: [`docs/api/user-service.yaml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/api/user-service.yaml), [`docs/api/supplier-service.yaml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/api/supplier-service.yaml).
+One-table view of every route. Detail per service: [[User Service]], [[Supplier Service]], [[Mock Services]]. Repository pages: [`docs/services/user-service.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/services/user-service.md), [`docs/services/supplier-service.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/services/supplier-service.md). Contracts: [`docs/api/user-service.yaml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/api/user-service.yaml), [`docs/api/supplier-service.yaml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/api/supplier-service.yaml).
 
 ## User Service (:8001, `user_db`)
 
