@@ -1,69 +1,58 @@
 ' AI Assistance Disclosure:
 ' Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
-' Scope: D2-scope component diagram: only what is implemented for the User Service and the Supplier Service on
-' main @ 57cf5c2. The order, credit and notification mocks and RabbitMQ are left out on purpose (not part of D2).
-' Drawn from docker-compose.yml, gateway/nginx.conf and the service entry points. No rationale.
+' Scope: PlantUML version of component.md, drawn from docker-compose.yml, gateway/nginx.conf and the service
+' entry points on main @ fcd5371. Shows what is built; no rationale. Legend and arrow styles added so control
+' flow (requests) and data flow (reads/writes) can be told apart.
 ' Author review: <to be completed by Reallyeasy1>
-' Render: java -jar plantuml.jar -tpng component-d2.puml
-@startuml component-d2
+' Render: java -jar plantuml.jar -tsvg component.puml   (or paste into https://www.plantuml.com/plantuml)
+@startuml component
 !pragma layout smetana
-title Friend on Campus — D2 components, as implemented (User Service and Supplier Service)
+title Friend on Campus — component diagram, as built (main @ fcd5371)
 left to right direction
 skinparam componentStyle rectangle
 skinparam shadowing false
 skinparam defaultTextAlignment center
 skinparam ArrowFontSize 10
 
-package "Clients (React + Vite)" {
-  [student-app :5173\nregister, login, profile,\nsupplier directory] as SA
-  [admin-portal :5174\nADMIN login gate,\nsupplier CRUD, user management] as AP
+package "Clients (browser)" {
+  [<size:16>Admin portal</size>\n<size:12>React, Vite :5174</size>\n\n<size:10>Admin supplier and user management</size>] as AP
+  [<size:16>Friend on Campus</size>\n<size:12>React, Vite :5173</size>\n\n<size:10>Student-facing errand app</size>] as SA
 }
 
-node "api-gateway\nnginx :80\nroutes only, no auth" as GW
+node "api-gateway\nnginx :80\n(routes only)" as GW
 
-package "Services (Node + Express + Prisma)" {
-  [user-service :8001\nregistration, login, refresh sessions,\nprofile, admin user management;\nsigns access tokens (Ed25519 private key)] as US
-  [supplier-service :8002\ndirectory reads for everyone,\nADMIN writes;\nverifies access tokens (public key)] as SS
+package "Services" {
+  component "<size:18>User Service</size>\n<size:12>Express, TypeScript, Prisma :8001</size>\n\n<size:11>Accounts, sessions and roles</size>" as US
+  rectangle "<size:18>Supplier Service</size>\n<size:12>Express, TypeScript, Prisma :8002</size>\n\n<size:11>Supplier directory and management</size>" as SS
+  rectangle "<size:18>Order Service</size>\n<size:12>Express, TypeScript :8003</size>\n\n<size:11><i>To be implemented</i></size>" as OS
+  rectangle "<size:18>Credit Service</size>\n<size:12>Express, TypeScript :8004</size>\n\n<size:11><i>To be implemented</i></size>" as CS
 }
 
-package "Shared packages (compile-time)" {
-  [@campus-errand/auth\nauthMiddleware, requireAdmin] as AUTH
-  [@campus-errand/common-dtos\nUserDTO, SupplierDTO, JWTPayload, ...] as DTO
+database "PostgreSQL 16 (one server)" {
+  database "User DB\n" as UDB
+  database "Supplier DB\n" as SDB
+  database "Order DB\n" as ODB
+  database "Credit DB\n" as CDB
 }
 
-database "PostgreSQL 16" {
-  database "user_db\nusers, sessions" as UDB
-  database "supplier_db\nsuppliers" as SDB
-}
-
-' ---- control flow: HTTP requests (black)
-SA --> GW : "/, /api/auth, /api/users,\n/api/suppliers"
-AP --> US : "/api/auth, /api/users\n(Vite proxy on :5174)"
+' ---- control flow: HTTP requests (solid, black)
+SA --> GW : "/ , /api/*"
+AP --> US : "/api/users\n(Vite proxy on :5174)"
 AP --> SS : "/api/suppliers\n(Vite proxy on :5174)"
-GW --> US : "/api/auth/, /api/users/"
+GW --> US : "/api/users/"
 GW --> SS : "/api/suppliers"
+GW --> OS : "/api/orders"
+GW --> CS : "/api/credits/"
 
-' ---- data flow: reads and writes (blue)
+' ---- data flow: reads and writes (solid, blue)
 US -[#1F5FBF]-> UDB : "read/write\nusers, sessions"
 SS -[#1F5FBF]-> SDB : "read/write\nsuppliers"
-
-' ---- compile-time dependency (dotted)
-US ..> AUTH : uses
-SS ..> AUTH : uses
-US ..> DTO : types
-SS ..> DTO : types
-
-note right of SS
-  Verifies tokens locally with JWT_PUBLIC_KEY,
-  issuer and audience. Never calls user-service.
-end note
 
 legend right
   |= Symbol |= Meaning |
   | black solid arrow | control flow: HTTP request, in the direction of the call |
   | <color:#1F5FBF>blue solid arrow</color> | data flow: database read/write |
-  | dotted arrow | compile-time dependency (import), no runtime call |
-  | database | one PostgreSQL server, one logical database per service; no cross-database keys |
-  Not shown: order-service, credit-service, notification-service and RabbitMQ (not implemented yet; not part of D2).
+  | database | backing store; order_db and credit_db are provisioned but unused |
 endlegend
+
 @enduml
