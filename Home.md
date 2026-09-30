@@ -26,7 +26,7 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 | [[Frontend Apps]] | Student app and admin portal, screen by screen |
 | [[Deployment and Configuration]] | Containers, healthchecks, gateway routes, environment variables |
 | [[Testing and Evidence]] | The three suites, how to run them, where results are recorded |
-| [[Milestone D2]] | What D2 asks for, where the project stands, how to demo it |
+| [[Milestone D2]] | Root of the D2 deliverables: demo script, the questions for both services, diagrams, evidence, decisions |
 | [[Decisions and Open Questions]] | Decision records, conflicts between documents and code |
 | [[Roadmap]] | Milestones, open pull requests, issue map, known gaps |
 | [[Team Conventions]] | AI usage policy, branches, pull-request rules, where decisions are recorded |
