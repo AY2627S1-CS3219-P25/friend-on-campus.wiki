@@ -135,3 +135,68 @@ Filters combine with AND. Full contract: [`api/supplier-service.yaml`](https://g
 - The student app has a hard-coded fallback list used only when the API call fails (`apps/student-app/src/App.tsx`). Its wallet and escrow figures are mock data.
 
 **Show** the live apps, or the screenshots in the team's local `docs/evidence/d2/screenshots/` (`admin-*-desktop.png`, `admin-*-mobile.png`, `student-*`).
+
+## 7. Copy-paste commands (Git Bash; in PowerShell use `curl.exe` and `bash` for the `$(...)` lines)
+
+```bash
+GW=http://localhost
+J='Content-Type: application/json'
+tok() { node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).data.accessToken'; }
+
+# 1. wrong password -> 401 INVALID_CREDENTIALS [L1]
+curl -s -X POST $GW/api/auth/login -H "$J" -d '{"email":"alice@u.nus.edu","password":"wrong"}'; echo
+
+# 2. login as alice (STUDENT) and admin; keep the tokens and alice's cookie [L2]
+ALICE=$(curl -s -c alice.txt -X POST $GW/api/auth/login -H "$J" -d '{"email":"alice@u.nus.edu","password":"Password123!"}' | tok)
+ADMIN=$(curl -s -X POST $GW/api/auth/login -H "$J" -d '{"email":"admin@nus.edu.sg","password":"Password123!"}' | tok)
+node -pe 'Buffer.from(process.argv[1].split(".")[1],"base64url").toString()' "$ALICE"   # claims: sub, sid, role, iat, exp, iss, aud [L3]
+
+# 3. profile without a token -> 401 MISSING_TOKEN [P1]; with it -> 200 [P3]
+curl -s $GW/api/users/me; echo
+curl -s $GW/api/users/me -H "Authorization: Bearer $ALICE"; echo
+
+# 4. user list: alice -> 403 ADMIN_REQUIRED [A1]; admin -> 200 [A2]   (trailing slash matters through nginx)
+curl -s $GW/api/users/ -H "Authorization: Bearer $ALICE"; echo
+curl -s $GW/api/users/ -H "Authorization: Bearer $ADMIN"; echo
+
+# 5. refresh rotates the cookie; replaying the old cookie -> 401 [L6, L7]
+cp alice.txt old.txt
+curl -s -b alice.txt -c alice.txt -X POST $GW/api/auth/refresh | tok; echo
+curl -s -b old.txt -X POST $GW/api/auth/refresh; echo
+
+# 6. supplier write, cross-service RBAC: no token 401 [W1], alice 403 [W2], admin 201 [W4], tampered 401 [W12]
+BODY='{"name":"Demo Cafe","campusZone":"COM3","exactLocation":"COM3 Level 1","category":"Food","building":"COM3","floor":"1"}'
+curl -s -X POST $GW/api/suppliers -H "$J" -d "$BODY"; echo
+curl -s -X POST $GW/api/suppliers -H "$J" -H "Authorization: Bearer $ALICE" -d "$BODY"; echo
+curl -s -X POST $GW/api/suppliers -H "$J" -H "Authorization: Bearer $ADMIN" -d "$BODY"; echo
+curl -s -X POST $GW/api/suppliers -H "$J" -H "Authorization: Bearer ${ADMIN%????}AAAA" -d "$BODY"; echo
+
+# 7. duplicate -> 409 with the existing record; missing building -> 400 [W3]
+curl -s -X POST $GW/api/suppliers -H "$J" -H "Authorization: Bearer $ADMIN" -d "$BODY"; echo
+curl -s -X POST $GW/api/suppliers -H "$J" -H "Authorization: Bearer $ADMIN" -d '{"name":"No Building","campusZone":"COM3","exactLocation":"x","category":"Food"}'; echo
+
+# 8. profile protection: role in the body -> 400 INVALID_INPUT [P5]
+curl -s -X PATCH $GW/api/users/me -H "$J" -H "Authorization: Bearer $ALICE" -d '{"role":"ADMIN"}'; echo
+
+# 9. supplier queries (no token) [S5, S6, S8, S9]
+curl -s "$GW/api/suppliers?search=coffee" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).data.suppliers.map(s=>s.name)'
+curl -s "$GW/api/suppliers?campusZone=COM3&sortBy=name&sortOrder=desc&page=1&limit=5" | node -pe 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")).data; [d.total,d.totalPages,d.suppliers.map(s=>s.name)]'
+
+# 10. role lifecycle: promote bob, then admin on own id -> 403 SELF_ACTION_FORBIDDEN
+BOB=$(curl -s $GW/api/users/ -H "Authorization: Bearer $ADMIN" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).data.users.find(u=>u.email==="bob@u.nus.edu").userId')
+ME=$(node -pe 'JSON.parse(Buffer.from(process.argv[1].split(".")[1],"base64url")).sub' "$ADMIN")
+curl -s -X PATCH $GW/api/users/$BOB/toggle-role -H "Authorization: Bearer $ADMIN"; echo   # userRole ADMIN
+curl -s -X PATCH $GW/api/users/$BOB/toggle-role -H "Authorization: Bearer $ADMIN"; echo   # back to STUDENT
+curl -s -X PATCH $GW/api/users/$ME/toggle-role  -H "Authorization: Bearer $ADMIN"; echo   # 403
+
+# clean up the demo supplier (permanent delete)
+ID=$(curl -s "$GW/api/suppliers?search=Demo%20Cafe" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).data.suppliers[0].id')
+curl -s -X DELETE "$GW/api/suppliers/$ID?permanent=true" -H "Authorization: Bearer $ADMIN"; echo
+rm -f alice.txt old.txt
+```
+
+Alternatives that need no typing: run the Postman collection (`tests/postman/`) folder by folder, or `node scripts/uat/uat-d2-api.mjs` and read the PASS lines aloud. Both are in [[Testing and Evidence]].
+
+## 8. If the stack fails
+
+`docker compose restart api-gateway` for 502s; `docker compose down -v && docker compose up --build -d` for a full reset (2 minutes). Last resort: [[D2 Screenshots]] and the tables above.

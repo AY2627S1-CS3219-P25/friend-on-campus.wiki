@@ -19,12 +19,14 @@
 
 **Milestone D2**
 - [[Milestone D2]] (root)
+  - [[D2 Presentation Runbook]]
   - [[D2 Demo Script]]
   - [[D2 Part 1 User Service]]
   - [[D2 Part 2 Supplier Service]]
   - [[D2 Diagrams]]
   - [[D2 Evidence]]
   - [[D2 Design Decisions]]
+  - [[D2 Screenshots]]
 
 **Project**
 - [[Decisions and Open Questions]]

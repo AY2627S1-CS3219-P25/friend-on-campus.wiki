@@ -9,11 +9,14 @@ Author review: <to be completed by Reallyeasy1>
 
 # D2 Diagrams
 
-The supporting diagrams the D2 instructions ask for, as built on `main`. Each exists in the repository as a Mermaid block (shown here) and a PlantUML file with the same content and a legend, for slides: [`docs/diagrams/`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams). Rendering instructions are in [`component.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/component.md#rendering).
+The supporting diagrams the D2 instructions ask for, as built on `main`. Each exists in the repository as a Mermaid block (shown here) and a PlantUML file with the same content and a legend, for slides: [`docs/diagrams/`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams). Each section starts with the rendered PlantUML image (with legend) for slides, then the Mermaid source. Rendering instructions are in [`component.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/component.md#rendering).
 
 ## 1. Component diagram
 
-Legend: black solid arrow = control flow (HTTP or WebSocket request); blue solid arrow = data flow (database read/write); dotted arrow = compile-time dependency; dashed box = in-memory mock; cylinder = database; hexagon = message broker.
+![component](images/component.png)
+
+<details><summary>Mermaid source</summary>
+
 
 ```mermaid
 flowchart LR
@@ -76,9 +79,16 @@ flowchart LR
   linkStyle 8,9,15 stroke:#1F5FBF,stroke-width:2px;
 ```
 
+</details>
+
 PlantUML: `component.puml`. Facts: the Supplier Service never calls the User Service; the gateway only routes; `http://localhost/admin/` does not render the admin portal (use `:5174`).
 
 ## 2. User Service schema (`user_db`)
+
+![user-schema](images/user-schema.png)
+
+<details><summary>Mermaid source</summary>
+
 
 ```mermaid
 erDiagram
@@ -106,9 +116,16 @@ erDiagram
   }
 ```
 
+</details>
+
 Indexes: `users_username_case_insensitive_uq` and `users_email_case_insensitive_uq` (expression indexes on `LOWER(...)`, in the migration SQL because Prisma cannot express them); `sessions_user_expiry_idx` on (`user_id`, `idle_expires_at`). PlantUML: `user-schema.puml`.
 
 ## 3. Supplier Service schema (`supplier_db`)
+
+![supplier-schema](images/supplier-schema.png)
+
+<details><summary>Mermaid source</summary>
+
 
 ```mermaid
 erDiagram
@@ -133,9 +150,16 @@ erDiagram
   }
 ```
 
+</details>
+
 Indexes: primary key; unique on `supplier_code`; unique expression index `suppliers_location_case_insensitive_uq` on `LOWER(name), LOWER(category), LOWER(building), LOWER(floor)`. PlantUML: `supplier-schema.puml`.
 
 ## 4. Sequence: login and token refresh
+
+![auth-login](images/auth-login.png)
+
+<details><summary>Mermaid source</summary>
+
 
 ```mermaid
 sequenceDiagram
@@ -171,9 +195,16 @@ sequenceDiagram
   end
 ```
 
+</details>
+
 PlantUML: `auth-login.puml`.
 
 ## 5. Sequence: supplier write, allowed or denied
+
+![auth-supplier-write](images/auth-supplier-write.png)
+
+<details><summary>Mermaid source</summary>
+
 
 ```mermaid
 sequenceDiagram
@@ -216,6 +247,8 @@ sequenceDiagram
     end
   end
 ```
+
+</details>
 
 The User Service does not appear: the Supplier Service verifies the token locally. `GET /api/suppliers` and `GET /api/suppliers/:id` skip both middleware steps. PlantUML: `auth-supplier-write.puml`.
 
