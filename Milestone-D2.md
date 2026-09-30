@@ -26,7 +26,7 @@ Built on `main` @ `43ce6f0` (30 Sep 2026). PR #97, which replaces the authentica
 | 1 | Live demo script: set-up, step-by-step calls and screens with expected results | [[D2 Demo Script]] (with copy-paste commands in §7) | ready; re-run the evidence suites on the current `main` first |
 | 2 | Part 1, User Service: the six question groups with facts, what to show, and the team's answers | [[D2 Part 1 User Service]] | facts complete; 4 answers given (statements 0001–0004), 4 slots open: 2c, 5b, 6b, 6c |
 | 3 | Part 2, Supplier Service: the five question groups | [[D2 Part 2 Supplier Service]] | facts complete; answer given (statement 0001) |
-| 4 | Diagrams: component, both schemas, login sequence, supplier-write sequence (Mermaid here, PlantUML in the repo) | [[D2 Diagrams]] | ready |
+| 4 | Diagrams: D2-scope component (User and Supplier Services only), both schemas, login sequence, supplier-write sequence | [[D2 Diagrams]] | ready |
 | 5 | Evidence: UAT and test-suite results, check IDs, how to reproduce | [[D2 Evidence]] | recorded on `f0ee632`; re-run pending |
 | 6 | Design decisions: the four records, the authors' statements, what is still to be written | [[D2 Design Decisions]] | 4 statements confirmed as the team's answers; reasoning sections of the records empty |
 | 7 | Screenshots of every UI state from the recorded run, as a fallback | [[D2 Screenshots]] | from f0ee632; Users page predates #93 |

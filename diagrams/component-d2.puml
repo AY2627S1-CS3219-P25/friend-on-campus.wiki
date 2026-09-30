@@ -1,0 +1,69 @@
+' AI Assistance Disclosure:
+' Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
+' Scope: D2-scope component diagram: only what is implemented for the User Service and the Supplier Service on
+' main @ 57cf5c2. The order, credit and notification mocks and RabbitMQ are left out on purpose (not part of D2).
+' Drawn from docker-compose.yml, gateway/nginx.conf and the service entry points. No rationale.
+' Author review: <to be completed by Reallyeasy1>
+' Render: java -jar plantuml.jar -tpng component-d2.puml
+@startuml component-d2
+!pragma layout smetana
+title Friend on Campus — D2 components, as implemented (User Service and Supplier Service)
+left to right direction
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultTextAlignment center
+skinparam ArrowFontSize 10
+
+package "Clients (React + Vite)" {
+  [student-app :5173\nregister, login, profile,\nsupplier directory] as SA
+  [admin-portal :5174\nADMIN login gate,\nsupplier CRUD, user management] as AP
+}
+
+node "api-gateway\nnginx :80\nroutes only, no auth" as GW
+
+package "Services (Node + Express + Prisma)" {
+  [user-service :8001\nregistration, login, refresh sessions,\nprofile, admin user management;\nsigns access tokens (Ed25519 private key)] as US
+  [supplier-service :8002\ndirectory reads for everyone,\nADMIN writes;\nverifies access tokens (public key)] as SS
+}
+
+package "Shared packages (compile-time)" {
+  [@campus-errand/auth\nauthMiddleware, requireAdmin] as AUTH
+  [@campus-errand/common-dtos\nUserDTO, SupplierDTO, JWTPayload, ...] as DTO
+}
+
+database "PostgreSQL 16" {
+  database "user_db\nusers, sessions" as UDB
+  database "supplier_db\nsuppliers" as SDB
+}
+
+' ---- control flow: HTTP requests (black)
+SA --> GW : "/, /api/auth, /api/users,\n/api/suppliers"
+AP --> US : "/api/auth, /api/users\n(Vite proxy on :5174)"
+AP --> SS : "/api/suppliers\n(Vite proxy on :5174)"
+GW --> US : "/api/auth/, /api/users/"
+GW --> SS : "/api/suppliers"
+
+' ---- data flow: reads and writes (blue)
+US -[#1F5FBF]-> UDB : "read/write\nusers, sessions"
+SS -[#1F5FBF]-> SDB : "read/write\nsuppliers"
+
+' ---- compile-time dependency (dotted)
+US ..> AUTH : uses
+SS ..> AUTH : uses
+US ..> DTO : types
+SS ..> DTO : types
+
+note right of SS
+  Verifies tokens locally with JWT_PUBLIC_KEY,
+  issuer and audience. Never calls user-service.
+end note
+
+legend right
+  |= Symbol |= Meaning |
+  | black solid arrow | control flow: HTTP request, in the direction of the call |
+  | <color:#1F5FBF>blue solid arrow</color> | data flow: database read/write |
+  | dotted arrow | compile-time dependency (import), no runtime call |
+  | database | one PostgreSQL server, one logical database per service; no cross-database keys |
+  Not shown: order-service, credit-service, notification-service and RabbitMQ (not implemented yet; not part of D2).
+endlegend
+@enduml
