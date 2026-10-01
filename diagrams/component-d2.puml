@@ -37,8 +37,7 @@ database "PostgreSQL 16 (one server)" {
 
 ' ---- control flow: HTTP requests (solid, black)
 SA --> GW : "/ , /api/*"
-AP --> US : "/api/users\n(Vite proxy on :5174)"
-AP --> SS : "/api/suppliers\n(Vite proxy on :5174)"
+AP --> GW : "/api/* via Vite proxy"
 GW --> US : "/api/users/"
 GW --> SS : "/api/suppliers"
 GW --> OS : "/api/orders"
