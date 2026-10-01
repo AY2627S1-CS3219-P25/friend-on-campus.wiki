@@ -2,6 +2,7 @@
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Gallery of the 31 screenshots taken by scripts/uat/uat-d2-ui.mjs on main @ f0ee632 (2026-09-26), copied into the wiki as a fallback for the live demo. Images unchanged.
+2026-10-01: all 31 images retaken on main @ b221d3a; the "Student app, desktop" section now has eight views of the responsive desktop layout.
 Author review: <to be completed by Reallyeasy1>
 -->
 
@@ -9,7 +10,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # D2 Screenshots
 
-Taken by `scripts/uat/uat-d2-ui.mjs` (Playwright, headless Chromium) on `main` @ f0ee632. They predate PR #93, so the admin portal's Users page here has Disable / Reinstate only; on the current `main` each row also has Upgrade / Downgrade and Delete. Use these if the live stack fails during the demo; otherwise the live apps are better.
+Taken by `scripts/uat/uat-d2-ui.mjs` (Playwright, headless Chromium) on `main` @ b221d3a (2026-10-01), through the nginx gateway at `http://localhost`. The admin portal's Users page shows the current row actions (Disable / Reinstate, Upgrade / Downgrade, Delete). The student app is responsive since the 2026-09-30 layout work: at 390 px it keeps the bottom tab bar, at 1440 px it switches to a top navigation bar and multi-column grids (see the last section). Use these if the live stack fails during the demo; otherwise the live apps are better.
 
 ## Admin portal, desktop (1440 px)
 
@@ -135,6 +136,16 @@ Taken by `scripts/uat/uat-d2-ui.mjs` (Playwright, headless Chromium) on `main` @
 
 ## Student app, desktop (1440 px)
 
+The same app at a desktop width. The bottom tab bar becomes a top navigation bar, the Spots directory is a four-column card grid, and the Post form sits beside the credit panel.
+
+**Student app: login desktop**
+
+![Student app: login desktop](images/screenshots/student-login-desktop.png)
+
+**Student app: login error desktop**
+
+![Student app: login error desktop](images/screenshots/student-login-error-desktop.png)
+
 **Student app: feed desktop**
 
 ![Student app: feed desktop](images/screenshots/student-feed-desktop.png)
@@ -143,3 +154,18 @@ Taken by `scripts/uat/uat-d2-ui.mjs` (Playwright, headless Chromium) on `main` @
 
 ![Student app: spots desktop](images/screenshots/student-spots-desktop.png)
 
+**Student app: spots search desktop**
+
+![Student app: spots search desktop](images/screenshots/student-spots-search-desktop.png)
+
+**Student app: post desktop**
+
+![Student app: post desktop](images/screenshots/student-post-desktop.png)
+
+**Student app: tasks desktop**
+
+![Student app: tasks desktop](images/screenshots/student-tasks-desktop.png)
+
+**Student app: profile desktop**
+
+![Student app: profile desktop](images/screenshots/student-profile-desktop.png)
