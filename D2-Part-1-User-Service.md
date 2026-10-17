@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Sonnet 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Marked as the historical D2 record; corrected forward-looking statements and removed links to deleted repo paths.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Part 1 of the D2 instructions (User Service, points 1-6), moved from the Milestone D2 page; content from docs/d2-question-guide.md on main @ 43ce6f0. Facts as built and the authors' statements quoted word for word; no rationale, trade-off or justification written by the AI.
 Author review: <to be completed by Reallyeasy1>
@@ -8,6 +12,8 @@ Author review: <to be completed by Reallyeasy1>
 [[Milestone D2]] › Part 1 — User Service
 
 # D2 Part 1 — User Service questions
+
+*Historical record of the D2 progress check (Week 7), as built on `main` @ 43ce6f0 on 2026-09-30. The current system is described on [[Architecture]] and [[Milestone D3]].*
 
 Each question has three parts. **Facts**: what the code does, with the UAT check ID in brackets (see [[D2 Evidence]]). **Show**: what to put on screen. **Team's answer**: the "why", written by the team and never by an AI tool ([[Team Conventions]]).
 
@@ -20,13 +26,13 @@ Each question has three parts. **Facts**: what the code does, with the UAT check
 - Registration always creates a `STUDENT` [R3]. After a fresh seed the only `ADMIN` is the seeded account; an `ADMIN` can change another user's role.
 - A request without a token is treated as a guest. Guest is not a stored role.
 
-**Author's statement** (verbatim, [`decisions/0003-roles.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/decisions/0003-roles.md))
+**Author's statement** (verbatim, `decisions/0003-roles.md`, since removed from the repo in #113 and #117 (same content on [[D2 Design Decisions]]))
 > For two roles, user have courier and requester, and admin is basically in charge of ensuring that the platforms run well, essentially keeping track of the transactions, orders, etc.
 
 **Differences between the statement and the code, for the team to settle**
 - The statement says "user"; the code and database say `STUDENT`. The D2 plan says `USER` (conflicts row 9).
 - Courier and requester are not separate values of `role`; one `STUDENT` account covers both.
-- Tracking transactions and orders is not built: order-service and credit-service are in-memory mocks. What `ADMIN` can do today is in the table below.
+- Tracking transactions and orders is not built: order-service and credit-service are in-memory mocks (Credit Service built in #91, Order Service in #112). What `ADMIN` can do today is in the table below.
 
 ### 1b. Why are these roles appropriate, and what problem does each solve?
 
@@ -36,13 +42,13 @@ Each question has three parts. **Facts**: what the code does, with the UAT check
 >
 > — Reallyeasy1, 2026-09-28 (the team's answer; recorded in the decision record linked above)
 
-Note for the presenter: the code has one `STUDENT` role for both courier and requester, and order tracking is not built yet; say so if asked.
+Note for the presenter: the code has one `STUDENT` role for both courier and requester, and order tracking is not built yet; say so if asked (Order Service built in #112; admin order lifecycle management in #116).
 
 ### 1c. Each role's capabilities
 
 See also [[Authentication and Roles]].
 
-**Facts** — copied from "Roles as enforced" in [`services/user-service.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/services/user-service.md).
+**Facts** — copied from "Roles as enforced" in `services/user-service.md`, since removed from the repo in #113 and #117 (same content on [[D2 Part 1 User Service]]).
 
 | Action | Part of the system | Guest | `STUDENT` | `ADMIN` |
 |---|---|---|---|---|
@@ -71,7 +77,7 @@ Open: guests can read the supplier directory, while the D2 plan permission matri
 - Queries the service runs: look up a user by email (login) or by id (profile); case-insensitive uniqueness checks on username and email; look up a session by refresh-token hash; list all users ordered by username.
 - No cross-database foreign keys. Other services refer to `users.id` as a logical reference.
 
-**Author's statement** (verbatim, [`decisions/0001-database-choice.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/decisions/0001-database-choice.md))
+**Author's statement** (verbatim, `decisions/0001-database-choice.md`, since removed from the repo in #113 and #117 (same content on [[D2 Design Decisions]]))
 > for database choice, we picked PostgreSQL as it is ACID and can support concurrency, other decisions include MongoDB, MySQL, SQlite.
 
 **Team's answer** — the PDF asks for the nature of the user data, expected query patterns and scalability requirements.
@@ -106,7 +112,7 @@ See also [[Data Model]].
 
 Index `sessions_user_expiry_idx` on (`user_id`, `idle_expires_at`).
 
-**Show** [`diagrams/user-schema.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/user-schema.md); `services/user-service/src/database/prisma/schema.prisma`.
+**Show** `diagrams/user-schema.md`, since removed from the repo in #113 and #117 (same content on [[D2 Diagrams]]); `services/user-service/src/database/prisma/schema.prisma`.
 
 ### 2c. How are credentials stored and managed?
 
@@ -136,7 +142,7 @@ See also [[Authentication and Roles]] and [[User Service]].
 - Cookie lifetime about 1 day, or about 30 days with `keepLoggedIn: true` [L5].
 - Logout revokes the refresh session [L9]. Access tokens already issued stay valid until they expire.
 
-**Show** [`diagrams/auth-sequence.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/auth-sequence.md) (login and refresh).
+**Show** `diagrams/auth-sequence.md`, since removed from the repo in #113 and #117 (same content on [[D2 Diagrams]]) (login and refresh).
 
 ### 3b. How is authorization enforced after authentication?
 
@@ -146,7 +152,7 @@ See also [[Authentication and Roles]] and [[User Service]].
 - `requireAdmin` reads `role` from the verified token claims → 403 `ADMIN_REQUIRED` [A1, W2].
 - The gateway (`gateway/nginx.conf`) routes requests only; it does not check tokens or sessions.
 
-**Author's statement** (verbatim, [`decisions/0002-token-verification.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/decisions/0002-token-verification.md))
+**Author's statement** (verbatim, `decisions/0002-token-verification.md`, since removed from the repo in #113 and #117 (same content on [[D2 Design Decisions]]))
 > As for token based auth, we decided to go with a common middleware for every service that they can use to verify whether they are admin or user and then also have the session auth by the api gateway, rather than make a call at the user service every time to reduce single point of failure.
 
 **Difference between the statement and the code, for the team to settle**
@@ -154,7 +160,7 @@ See also [[Authentication and Roles]] and [[User Service]].
 
 **Related facts the mentor may ask about**
 - The role is read from the token, so a role or status change reaches a user's requests when their token is next issued (at most 15 minutes).
-- `status` is not read at login, refresh or verification: a disabled account still logs in and its sessions keep working [A6, A11].
+- `status` is not read at login, refresh or verification: a disabled account still logs in and its sessions keep working [A6, A11] (login resolved by #107: disabled accounts cannot log in).
 - The D2 plan sketched an opaque session cookie with a validation endpoint (conflicts row 8).
 
 **Team's answer** — the PDF asks you to justify why this approach suits FoC.
@@ -188,7 +194,7 @@ See also [[Supplier Service]].
 - It makes no call to User Service. `docker-compose.yml` gives it the public key only, not the private key.
 - Reads (`GET`) have no auth middleware. Writes need a valid token with `role` = `ADMIN`.
 
-**Show** [`diagrams/auth-sequence.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/auth-sequence.md) (allowed / denied supplier action), then:
+**Show** `diagrams/auth-sequence.md`, since removed from the repo in #113 and #117 (same content on [[D2 Diagrams]]) (allowed / denied supplier action), then:
 
 | Step | Call | Expected |
 |---|---|---|
@@ -233,7 +239,7 @@ Promotion is implemented; the last-administrator cases are not guarded (conflict
 - The container start command runs migrations, then the seed, then the service, so every boot resets the three seed accounts' username, role and password. The seed does not write `status`.
 - Registration cannot create an `ADMIN`. An existing `ADMIN` can promote another user (6b).
 
-**Author's statement** (verbatim, [`decisions/0004-first-administrator.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/decisions/0004-first-administrator.md))
+**Author's statement** (verbatim, `decisions/0004-first-administrator.md`, since removed from the repo in #113 and #117 (same content on [[D2 Design Decisions]]))
 > As for admin story, well we wanted to have an admin that everyone can log in to and is reproducible across different machines so we try and keep this consistent
 
 **Team's answer** — the PDF asks how the process is controlled and secured.

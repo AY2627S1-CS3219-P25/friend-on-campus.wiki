@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Sonnet 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Marked as the historical D2 record; corrected forward-looking statements and removed links to deleted repo paths.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Section 1 is a D2-scope component diagram (User and Supplier Services only, mocks and RabbitMQ left out at the author's request, main @ 57cf5c2); sections 2-5 embed the Mermaid diagrams from docs/diagrams/ unchanged. As built; no design content.
 Author review: <to be completed by Reallyeasy1>
@@ -9,11 +13,13 @@ Author review: <to be completed by Reallyeasy1>
 
 # D2 Diagrams
 
-The supporting diagrams the D2 instructions ask for, limited to what is implemented for the User Service and the Supplier Service. Sections 2-5 exist in the repository as a Mermaid block and a PlantUML file with the same content and a legend, for slides: [`docs/diagrams/`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams). Each section starts with the rendered PlantUML image (with legend) for slides, then the Mermaid source. Rendering instructions are in [`component.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/component.md#rendering).
+*Historical record of the D2 progress check (Week 7), as built on `main` @ 43ce6f0 on 2026-09-30. The current system is described on [[Architecture]] and [[Milestone D3]].*
+
+The supporting diagrams the D2 instructions ask for, limited to what is implemented for the User Service and the Supplier Service. Sections 2-5 exist in the repository as a Mermaid block and a PlantUML file with the same content and a legend, for slides: `docs/diagrams/`, since removed from the repo in #113 and #117 (the diagrams are embedded below). Each section starts with the rendered PlantUML image (with legend) for slides, then the Mermaid source. Rendering instructions are in `component.md`, since removed from the repo in #113 and #117.
 
 ## 1. Component diagram (D2 scope)
 
-Only what is implemented for the User Service and the Supplier Service. The order, credit and notification mocks and RabbitMQ are left out on purpose: nothing has been built there yet and they are not part of D2. The whole-system as-built diagram, mocks included, stays in the repository (`docs/diagrams/component.md`).
+Only what is implemented for the User Service and the Supplier Service. The order, credit and notification mocks and RabbitMQ are left out on purpose: nothing has been built there yet and they are not part of D2 (Order Service built in #112, Credit Service in #91, Notification Service in #111). The whole-system as-built diagram, mocks included, stays in the repository (`docs/diagrams/component.md`, since removed from the repo in #113 and #117; the current architecture is on [[Architecture]]).
 
 ![component-d2](images/component-d2.png)
 

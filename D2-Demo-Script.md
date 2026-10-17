@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Sonnet 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Marked as the historical D2 record; corrected forward-looking statements and removed links to deleted repo paths.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Demo set-up and the step-by-step demo tables, gathered from the Part 1 and Part 2 pages so the whole demo is one page. Facts as built and the authors' statements quoted word for word; no rationale, trade-off or justification written by the AI.
 Author review: <to be completed by Reallyeasy1>
@@ -8,6 +12,8 @@ Author review: <to be completed by Reallyeasy1>
 [[Milestone D2]] › Demo script
 
 # D2 Demo script
+
+*Historical record of the D2 progress check (Week 7), as built on `main` @ 43ce6f0 on 2026-09-30. The current system is described on [[Architecture]] and [[Milestone D3]].*
 
 Run in this order; every step is a fact from the current `main` with its UAT check ID. Roles: `alice` is a STUDENT, `admin` is the ADMIN, password `Password123!`.
 
@@ -51,7 +57,7 @@ Use the trailing slash on `/api/users/` through the gateway; without it nginx an
 - It makes no call to User Service. `docker-compose.yml` gives it the public key only, not the private key.
 - Reads (`GET`) have no auth middleware. Writes need a valid token with `role` = `ADMIN`.
 
-**Show** [`diagrams/auth-sequence.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/auth-sequence.md) (allowed / denied supplier action), then:
+**Show** `diagrams/auth-sequence.md`, since removed from the repo in #113 and #117 (same content on [[D2 Diagrams]]) (allowed / denied supplier action), then:
 
 | Step | Call | Expected |
 |---|---|---|
@@ -84,7 +90,7 @@ Use the trailing slash on `/api/users/` through the gateway; without it nginx an
 | Sort | `GET /api/suppliers?sortBy=name&sortOrder=desc` | S8 |
 | Paginate | `GET /api/suppliers?page=1&limit=5` → `total`, `totalPages` | S9 |
 
-Filters combine with AND. Full contract: [`api/supplier-service.yaml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/api/supplier-service.yaml).
+Filters combine with AND. Full contract: `api/supplier-service.yaml`, since removed from the repo in #113 and #117.
 
 **Behaviour the mentor may notice**
 - `sortBy=name` is case-sensitive: `he by He Brews` sorts after `TOMORO COFFEE` [S8].
@@ -132,7 +138,7 @@ Filters combine with AND. Full contract: [`api/supplier-service.yaml`](https://g
 
 - Viewports checked: 1440 px and 390 px. At 390 px there is no horizontal overflow and the navigation becomes a hamburger drawer.
 - Live data: both apps fetch `/api/suppliers`; every admin write goes through the API and was confirmed by reading it back from the API.
-- The student app has a hard-coded fallback list used only when the API call fails (`apps/student-app/src/App.tsx`). Its wallet and escrow figures are mock data.
+- The student app has a hard-coded fallback list used only when the API call fails (`apps/student-app/src/App.tsx`). Its wallet and escrow figures are mock data (Credit Service built in #91).
 
 **Show** the live apps, or the screenshots in the team's local `docs/evidence/d2/screenshots/` (`admin-*-desktop.png`, `admin-*-mobile.png`, `student-*`).
 

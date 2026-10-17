@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Added the order_db, credit_db and notification_db schemas and the user_db outbox_events table from each service's schema.prisma and migrations on main @ 7f2d972; replaced the "tables that exist only in the init SQL" section and the links to the removed docs/diagrams files. Transcription of the schemas as built; no design content.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Wrote this wiki page from docs/diagrams/user-schema.md, supplier-schema.md and the Prisma schemas on main @ 43ce6f0. Transcription of the schema as built; no design content.
 Author review: <to be completed by Reallyeasy1>
@@ -7,9 +11,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # Data model
 
-One PostgreSQL 16 server, one logical database per service (`user_db`, `supplier_db`, `order_db`, `credit_db`). `docker/postgres-init/01-init-databases.sql` only creates the empty databases; every table belongs to one service and is created by that service's Prisma migrations (`services/<name>/src/database/prisma/`), which run on container start. There are no cross-database foreign keys: other services refer to `users.id` as a logical reference.
-
-Only `user_db` and `supplier_db` hold tables today. `order_db` and `credit_db` exist for D3.
+One PostgreSQL 16 server, one logical database per service: `user_db`, `supplier_db`, `order_db`, `credit_db`, `notification_db`. `docker/postgres-init/01-init-databases.sql` only creates the five empty databases; every table belongs to one service and is created by that service's Prisma migrations (`services/<name>/src/database/prisma/migrations`), which run with `prisma migrate deploy` on container start. Prisma clients are generated into `src/database/generated` (git-ignored). There are no cross-database foreign keys: user, supplier and order ids held by another service are logical references.
 
 ## `user_db`
 
@@ -37,6 +39,16 @@ erDiagram
     timestamptz last_used_at
     timestamptz idle_expires_at
   }
+
+  outbox_events {
+    uuid id PK "the event's eventId"
+    varchar(50) event_type "user.registered"
+    text payload "event JSON"
+    varchar(20) status "PENDING, DELIVERED or FAILED"
+    int retry_count "default 0"
+    timestamptz created_at
+    timestamptz updated_at
+  }
 ```
 
 | Index | On | Why it is in raw SQL |
@@ -44,8 +56,9 @@ erDiagram
 | `users_username_case_insensitive_uq` | `LOWER(username)` | Prisma cannot declare an expression index, so the migration adds it by hand |
 | `users_email_case_insensitive_uq` | `LOWER(email)` | same |
 | `sessions_user_expiry_idx` | `(user_id, idle_expires_at)` | |
+| `outbox_events_status_created_at_idx` | `(status, created_at)` | |
 
-Migrations: `20260922170000_initial_user_service`, `20260923150000_add_user_status`.
+Migrations: `20260922170000_initial_user_service`, `20260923150000_add_user_status`, `20261003233000_add_outbox_events`.
 
 ## `supplier_db`
 
@@ -79,12 +92,139 @@ erDiagram
 
 Migrations: `20260919090038_init`, `20260929134701_add_location_uniqueness`. Seeded with 21 rows from `data/csv/supplier-seed-data.csv` on every boot.
 
-## Tables that exist only in the init SQL
+## `order_db`
 
-`docker/postgres-init/01-init-databases.sql` used to create tables for every service. Since PR #88 it creates only the databases; the `orders`, `credit_wallets` and `credit_transactions` definitions that the mock services' documentation mentions are not created anywhere and no Prisma schema mirrors them. They will be defined when the Order and Credit Services become real.
+```mermaid
+erDiagram
+  orders {
+    uuid id PK "default gen_random_uuid()"
+    varchar(20) order_code UK "ORD- + 8 hex"
+    uuid requester_id "logical ref to users.id"
+    uuid courier_id "nullable; logical ref to users.id"
+    uuid supplier_id "logical ref to suppliers.id"
+    varchar(128) supplier_name "nullable; copied at create"
+    varchar(64) campus_zone "nullable; copied at create"
+    text item_description
+    text special_notes "nullable; admin actions append a tag"
+    varchar(255) dropoff_location
+    varchar(255) requester_contact_note "nullable"
+    varchar(255) courier_contact_note "nullable"
+    int reward_credits "CHECK > 0"
+    varchar(30) status "default OPEN"
+    timestamptz expires_at
+    timestamptz accepted_at "nullable"
+    timestamptz picked_up_at "nullable"
+    timestamptz delivered_at "nullable"
+    timestamptz completed_at "nullable"
+    timestamptz created_at
+    timestamptz updated_at
+    int version "default 1; +1 on every transition"
+  }
+
+  outbox_events {
+    uuid id PK
+    varchar(64) event_type "order.*"
+    text payload "event JSON"
+    varchar(20) status "PENDING, DELIVERED or FAILED"
+    int retry_count "default 0"
+    timestamptz created_at
+    timestamptz updated_at
+  }
+```
+
+`status` is a `varchar`, not a database enum; the values written are `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED`.
+
+| Index | On |
+|---|---|
+| `orders_order_code_key` (unique) | `order_code` |
+| `orders_status_expires_at_idx` | `(status, expires_at)` |
+| `orders_requester_id_idx` | `requester_id` |
+| `orders_courier_id_idx` | `courier_id` |
+| `outbox_events_status_created_at_idx` | `(status, created_at)` |
+
+Migration: `20261007120000_init_order_service`. Seed: two `OPEN` orders when `orders` is empty. See [[Order Service]].
+
+## `credit_db`
+
+```mermaid
+erDiagram
+  credit_wallets {
+    uuid user_id PK "logical ref to users.id"
+    int available_credits "default 100; CHECK >= 0"
+    int escrow_credits "default 0; CHECK >= 0"
+    int total_earned_credits "default 0"
+    timestamptz created_at "nullable, default now()"
+    timestamptz updated_at "nullable, default now()"
+  }
+
+  credit_transactions {
+    uuid id PK "default gen_random_uuid()"
+    varchar(30) transaction_code UK "TX- + 24 hex"
+    uuid from_user_id "nullable"
+    uuid to_user_id "nullable"
+    uuid order_id "nullable"
+    int amount "CHECK > 0"
+    varchar(30) transaction_type "WELCOME_GRANT, ESCROW_HOLD, ESCROW_RELEASE, ESCROW_REFUND"
+    text description "nullable"
+    timestamptz created_at "nullable, default now()"
+  }
+
+  credit_grants {
+    uuid user_id PK "one welcome grant per user"
+    int amount "CHECK > 0"
+    timestamptz created_at
+  }
+
+  credit_escrows {
+    uuid order_id PK "one escrow per order"
+    uuid requester_id
+    uuid courier_id "nullable; set exactly when SETTLED"
+    int amount "CHECK > 0"
+    varchar(16) state "CHECK RESERVED, SETTLED or REFUNDED"
+    timestamptz created_at
+    timestamptz updated_at
+  }
+
+  processed_credit_events {
+    uuid event_id PK "consumed eventId"
+    varchar(64) event_type
+    varchar(64) fingerprint "SHA-256 of the validated event"
+    timestamptz processed_at
+  }
+```
+
+Indexes: the primary keys and the unique `transaction_code` only. CHECK constraints live in the migration SQL, not in `schema.prisma`, including `CHECK ((state = 'SETTLED') = (courier_id IS NOT NULL))` on `credit_escrows`.
+
+Migration: `20260924050000_init` (one squashed migration; requires an empty `credit_db`). Seed: wallets for the three seeded users. See [[Credit Service]].
+
+## `notification_db`
+
+```mermaid
+erDiagram
+  notifications {
+    uuid id PK "default gen_random_uuid()"
+    uuid user_id "the requester; logical ref to users.id"
+    uuid event_id UK "the order event's eventId; dedupe"
+    text kind "ORDER_ACCEPTED, ORDER_PICKED_UP or ORDER_DELIVERED"
+    uuid order_id
+    text order_code "nullable"
+    uuid courier_id "nullable"
+    text title "stored as rendered"
+    text body "stored as rendered"
+    timestamptz read_at "nullable; null = unread"
+    timestamptz created_at "the event's timestamp"
+  }
+```
+
+| Index | On |
+|---|---|
+| `notifications_event_id_key` (unique) | `event_id` |
+| `notifications_user_id_created_at_idx` | `(user_id, created_at DESC)` |
+
+Migration: `20261005000000_init`. No seed. See [[Notification Service]].
 
 ## Shared types
 
-`packages/common-dtos` is the contract between services and apps. It holds `UserRole`, `UserDTO`, `JWTPayload`, `SupplierDTO`, `CreateSupplierRequest` / `UpdateSupplierRequest`, `SupplierQueryOptions`, `OrderDTO` and `OrderStatus`, the credit DTOs, the event types and the `ApiResponse<T>` envelope. Changing it is an interface change: the author decides, then `npm run typecheck` across all workspaces.
+`packages/common-dtos` is the contract between services and apps. It holds `UserRole`, `UserDTO`, `JWTPayload`, `SupplierDTO`, `CreateSupplierRequest` / `UpdateSupplierRequest`, `SupplierQueryOptions`, `OrderStatus`, `OrderDTO`, `CreateOrderRequest`, the admin order request bodies, `CreditWalletDTO`, `CreditTransactionDTO`, the escrow request bodies, the eight event types (section 5), `NotificationKind`, `NotificationDTO`, `ApiResponse<T>` and `PaginatedResponse<T>`. Changing it is an interface change: the author decides, then `npm run typecheck` across all workspaces.
 
-PlantUML versions of both diagrams: [`docs/diagrams/user-schema.puml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/user-schema.puml), [`supplier-schema.puml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/supplier-schema.puml).
+Repository: [`docs/architecture.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/architecture.md) (section 4, data architecture).

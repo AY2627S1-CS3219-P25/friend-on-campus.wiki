@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Sonnet 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Marked as the historical D2 record; corrected forward-looking statements and removed links to deleted repo paths.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Turned this page into the root of the D2 deliverables: status, the deliverable-by-deliverable index with links to the six D2 sub-pages, and the open items. Content moved from the previous version of this page and docs/d2-question-guide.md on main @ 43ce6f0. Facts only; no rationale.
 Author review: <to be completed by Reallyeasy1>
@@ -7,14 +11,16 @@ Author review: <to be completed by Reallyeasy1>
 
 # Milestone D2
 
-The Week 7 progress check (issue #59). The mentor expects a near-complete User Service **or** Supplier Service, significant progress on the other, a brief live demo, supporting diagrams, and a concise explanation of the design decisions, in 20–30 minutes, with "why" questions. This page is the root of everything prepared for it. **Start tomorrow from [[D2 Presentation Runbook]].**
+*Historical record of the D2 progress check (Week 7), as built on `main` @ 43ce6f0 on 2026-09-30. The current system is described on [[Architecture]] and [[Milestone D3]].*
+
+The Week 7 progress check (issue #59). The mentor expects a near-complete User Service **or** Supplier Service, significant progress on the other, a brief live demo, supporting diagrams, and a concise explanation of the design decisions, in 20–30 minutes, with "why" questions. This page is the root of everything prepared for it. **Start tomorrow from [[D2 Presentation Runbook]]** (the check was demonstrated in Week 7).
 
 ## Where the project stands
 
 | Service | D2 points met | Level |
 |---|---|---|
 | Supplier Service | 1–5 of 5 | near-complete; the written database justification is still the team's to add |
-| User Service | 1–5 and part of 6, of 6 | significant progress (points 1–4) plus profile management and role promotion; the last-administrator safeguards are not built |
+| User Service | 1–5 and part of 6, of 6 | significant progress (points 1–4) plus profile management and role promotion; the last-administrator safeguards are not built (last-admin guard added in #104 on 2026-09-30; it counts roles, not enabled admins, open as #109) |
 
 Built on `main` @ `43ce6f0` (30 Sep 2026). PR #97, which replaces the authentication model, is open and **not** part of what is demonstrated.
 
@@ -33,7 +39,7 @@ Built on `main` @ `43ce6f0` (30 Sep 2026). PR #97, which replaces the authentica
 
 Supporting reference pages, not D2-specific: [[Architecture]], [[Authentication and Roles]], [[Data Model]], [[User Service]], [[Supplier Service]], [[Frontend Apps]], [[Testing and Evidence]].
 
-Repository copies: [`docs/d2-question-guide.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/d2-question-guide.md) (same content as pages 2 and 3), [`docs/diagrams/`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams), [`docs/decisions/`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/decisions), `docs/evidence/d2/` (local).
+Repository copies: `docs/d2-question-guide.md`, since removed from the repo in #113 and #117 (same content as pages 2 and 3), `docs/diagrams/`, since removed from the repo in #113 and #117 (same content on [[D2 Diagrams]]), `docs/decisions/`, since removed from the repo in #113 and #117 (same content on [[D2 Design Decisions]]), `docs/evidence/d2/` (local).
 
 ## What the D2 instructions ask, in one table
 
@@ -56,13 +62,13 @@ Repository copies: [`docs/d2-question-guide.md`](https://github.com/AY2627S1-CS3
 1. Four "why" slots still have no statement: credentials (2c), profile protection (5b), promotion workflow (6b), last-admin edge cases (6c). [[D2 Design Decisions]] lists them.
 2. Settle the two places where a recorded statement differs from the code: gateway session auth (0002) and role naming and scope (0003).
 3. Re-run `uat-d2-api`, `uat-d2-ui` and `test:d2` on the current `main` and update [[D2 Evidence]].
-4. Decide the role-lifecycle edge cases the PDF names: an admin deleting or disabling their own account, and the last admin. Today both are allowed and nothing counts remaining admins.
-5. Demo the admin portal from `http://localhost:5174/`, not `/admin/`.
+4. Decide the role-lifecycle edge cases the PDF names: an admin deleting or disabling their own account, and the last admin. Today both are allowed and nothing counts remaining admins (last-admin guard added in #104 on 2026-09-30; it counts roles, not enabled admins, open as #109).
+5. Demo the admin portal from `http://localhost:5174/`, not `/admin/` (`/admin/` through the gateway fixed by #103/#105).
 
 ## Known gaps to state rather than hide
 
-- `status` is stored but not enforced: a disabled account can still log in.
-- No last-admin guard on status, role or deletion.
+- `status` is stored but not enforced: a disabled account can still log in (resolved by #107: disabled accounts cannot log in).
+- No last-admin guard on status, role or deletion (guard added in #104; it counts roles, not enabled admins, open as #109).
 - A non-UUID id on `toggle-status` returns 500.
-- Name sort is byte-order (lower-case names sort last).
-- Order, Credit and Notification Services are mocks; RabbitMQ is idle.
+- Name sort is byte-order (lower-case names sort last) (case-insensitive sort still open as #110).
+- Order, Credit and Notification Services are mocks; RabbitMQ is idle (Credit Service built in #91, Notification Service in #111, Order Service in #112; RabbitMQ carries their events).

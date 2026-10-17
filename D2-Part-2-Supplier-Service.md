@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Sonnet 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Marked as the historical D2 record; corrected forward-looking statements and removed links to deleted repo paths.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Part 2 of the D2 instructions (Supplier Service, points 1-5), moved from the Milestone D2 page; content from docs/d2-question-guide.md on main @ 43ce6f0. Facts as built and the authors' statements quoted word for word; no rationale, trade-off or justification written by the AI.
 Author review: <to be completed by Reallyeasy1>
@@ -8,6 +12,8 @@ Author review: <to be completed by Reallyeasy1>
 [[Milestone D2]] › Part 2 — Supplier Service
 
 # D2 Part 2 — Supplier Service questions
+
+*Historical record of the D2 progress check (Week 7), as built on `main` @ 43ce6f0 on 2026-09-30. The current system is described on [[Architecture]] and [[Milestone D3]].*
 
 Each question has three parts. **Facts**: what the code does, with the UAT check ID in brackets (see [[D2 Evidence]]). **Show**: what to put on screen. **Team's answer**: the "why", written by the team and never by an AI tool ([[Team Conventions]]).
 
@@ -23,7 +29,7 @@ See also [[Data Model]] and [[Supplier Service]].
 - Migrations `20260919090038_init` and `20260929134701_add_location_uniqueness`; seeded with 21 rows from `data/csv/supplier-seed-data.csv` on container start.
 - Indexes: primary key, the unique index on `supplier_code`, and a unique index on the lower-cased `name`, `category`, `building` and `floor`.
 
-**Author's statement** — the same as Part 1 §2a ([`decisions/0001-database-choice.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/decisions/0001-database-choice.md)).
+**Author's statement** — the same as Part 1 §2a (`decisions/0001-database-choice.md`, since removed from the repo in #113 and #117 (same content on [[D2 Design Decisions]])).
 
 **Team's answer** — the PDF asks about structured vs flexible data, query patterns and scalability.
 
@@ -51,7 +57,7 @@ See also [[Data Model]] and [[Supplier Service]].
 | `is_active` | boolean | default `true`; soft delete sets `false` |
 | `created_at`, `updated_at` | timestamp | |
 
-**Show** [`diagrams/supplier-schema.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/supplier-schema.md).
+**Show** `diagrams/supplier-schema.md`, since removed from the repo in #113 and #117 (same content on [[D2 Diagrams]]).
 
 ### 1c. Supplier metadata: how stored and queried
 
@@ -81,7 +87,7 @@ See also [[Data Model]] and [[Supplier Service]].
 | Sort | `GET /api/suppliers?sortBy=name&sortOrder=desc` | S8 |
 | Paginate | `GET /api/suppliers?page=1&limit=5` → `total`, `totalPages` | S9 |
 
-Filters combine with AND. Full contract: [`api/supplier-service.yaml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/api/supplier-service.yaml).
+Filters combine with AND. Full contract: `api/supplier-service.yaml`, since removed from the repo in #113 and #117.
 
 **Behaviour the mentor may notice**
 - `sortBy=name` is case-sensitive: `he by He Brews` sorts after `TOMORO COFFEE` [S8].
@@ -124,7 +130,7 @@ Filters combine with AND. Full contract: [`api/supplier-service.yaml`](https://g
 ## 4. End-to-end integration
 
 **Facts**
-- Path: browser → nginx gateway → Supplier Service → PostgreSQL. [`diagrams/component.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/diagrams/component.md).
+- Path: browser → nginx gateway → Supplier Service → PostgreSQL. `diagrams/component.md`, since removed from the repo in #113 and #117 (same content on [[D2 Diagrams]]).
 - A supplier created in the admin portal is readable through the API and is still there after `docker compose restart` [UA11, W5].
 
 | Who | Sees |
@@ -154,6 +160,6 @@ See also [[Frontend Apps]].
 
 - Viewports checked: 1440 px and 390 px. At 390 px there is no horizontal overflow and the navigation becomes a hamburger drawer.
 - Live data: both apps fetch `/api/suppliers`; every admin write goes through the API and was confirmed by reading it back from the API.
-- The student app has a hard-coded fallback list used only when the API call fails (`apps/student-app/src/App.tsx`). Its wallet and escrow figures are mock data.
+- The student app has a hard-coded fallback list used only when the API call fails (`apps/student-app/src/App.tsx`). Its wallet and escrow figures are mock data (Credit Service built in #91).
 
 **Show** the live apps, or the screenshots in the team's local `docs/evidence/d2/screenshots/` (`admin-*-desktop.png`, `admin-*-mobile.png`, `student-*`).

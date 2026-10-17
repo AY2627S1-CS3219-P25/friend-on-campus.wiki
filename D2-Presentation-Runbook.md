@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Sonnet 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Marked as the historical D2 record; corrected forward-looking statements and removed links to deleted repo paths.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: A presenter's runbook for the D2 check: pre-demo checklist, a segment order that follows the D2 instructions, the page and screen to have open per segment, the facts to state, the "why" questions the PDF says the mentor will ask, and a fallback if the stack fails. Order and timings are a proposal for the team to change; facts as built; no rationale written.
 Author review: <to be completed by Reallyeasy1>
@@ -8,6 +12,8 @@ Author review: <to be completed by Reallyeasy1>
 [[Milestone D2]] › Presentation runbook
 
 # D2 Presentation runbook
+
+*Historical record of the D2 progress check (Week 7), as built on `main` @ 43ce6f0 on 2026-09-30. The current system is described on [[Architecture]] and [[Milestone D3]].*
 
 One page to run the 20–30 minute check from. Segments follow the order of the D2 instructions so the mentor can tick them off. Facts and demo steps are on the linked pages; the "why" column names the decision record whose statement is the team's answer; four questions (2c, 5b, 6b, 6c) still have none.
 
@@ -34,7 +40,7 @@ One page to run the 20–30 minute check from. Segments follow the order of the 
 | 7 | 3 | Admin lifecycle | 1.6 | [[D2 Part 1 User Service]] §6 | first admin is seeded and recreated on every boot; promotion is `toggle-role` from the Users page; own id refused; last-admin not guarded | Users page: Upgrade bob, show his next login has `ADMIN`; try Downgrade on own row → 403 | how the seed is secured (0004); what should happen to the last admin (open) |
 | 8 | 3 | Supplier schema, queries, API-only CRUD | 2.1–2.3 | [[D2 Diagrams]] §3, [[D2 Demo Script]] §4–5 | one table, required building and floor, 409 on duplicate name + category + building + floor; reads public; writes admin | search/filter/sort/paginate calls, then create 201 → read → update → toggle → delete, with both UI containers stopped if time allows | why PostgreSQL for a directory (0001); why guests can read (conflicts row 10) |
 | 9 | 4 | Supplier UI, desktop and mobile | 2.4–2.5 | admin tab, student tab | every write goes through the API and is read back; student app shows the same live directory | create, edit, search with empty state, filter, sort, page 2, details, delete; then 390 px: cards and drawer; student Spots tab | — |
-| 10 | 2 | Gaps and next steps | — | [[Milestone D2]] "Known gaps" | say them before being asked: status not enforced, no last-admin guard, 500 on non-UUID id, mocks, PR #97 open | — | — |
+| 10 | 2 | Gaps and next steps | — | [[Milestone D2]] "Known gaps" | say them before being asked: status not enforced, no last-admin guard (added in #104), 500 on non-UUID id, mocks (Credit Service built in #91, Notification Service in #111, Order Service in #112; RabbitMQ carries their events) | — | — |
 
 Total 28 minutes; drop segment 6 or the API-only part of 8 if behind.
 
@@ -49,7 +55,7 @@ Total 28 minutes; drop segment 6 or the API-only part of 8 if behind.
 | Uniqueness | username and email unique ignoring case (expression indexes); supplier name + category + building + floor unique ignoring case |
 | Seed | 3 accounts and 21 suppliers, re-applied on every container boot |
 | Test coverage | `test:d2` 6 scenarios; UAT 63 API + 29 browser checks; Postman 57 requests |
-| What is mock | order, credit, notification; RabbitMQ idle |
+| What is mock | order, credit, notification; RabbitMQ idle (Credit Service built in #91, Notification Service in #111, Order Service in #112; RabbitMQ carries their events) |
 
 ## If the stack fails
 

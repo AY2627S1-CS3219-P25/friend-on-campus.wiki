@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-17
+Scope: Milestones table and known-gaps list brought up to main @ a5e732b: Order, Credit and Notification Services are built (PRs #91, #111, #112, #116), CI exists (#115), D3 points to the new Milestone D3 page; open-PR table replaced by the merged-PR note. Facts only.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Wrote this wiki page from README.md, CLAUDE.md, the GitHub issues and the open pull requests on main @ 43ce6f0. Facts only; no prioritisation.
 Author review: <to be completed by Reallyeasy1>
@@ -12,18 +16,15 @@ Author review: <to be completed by Reallyeasy1>
 | Milestone | Scope | Status |
 |---|---|---|
 | D1 | System design, product backlog, wireframes, contracts | Done |
-| D2 (Week 7) | User Service and Supplier Service: PostgreSQL via Prisma, registration and login, Ed25519 tokens and RBAC middleware, cross-service authorisation, admin portal CRUD, student app directory, end-to-end suite | Built; the demo is prepared in [[Milestone D2]]. Issue #59 stays open for the design rationale and the role-lifecycle safeguards |
-| D3 | Order Service and Credit Service: escrow, state machine | Upcoming; both are still mocks ([[Mock Services]]) |
-| D4 | Notification Service: RabbitMQ event choreography, WebSockets | Upcoming |
+| D2 (Week 7) | User Service and Supplier Service: PostgreSQL via Prisma, registration and login, Ed25519 tokens and RBAC middleware, cross-service authorisation, admin portal CRUD, student app directory, end-to-end suite | Demonstrated; [[Milestone D2]] |
+| D3 (Week 10) | Integrated order and credit lifecycle over RabbitMQ: Order Service state machine with transactional outbox (#112, #116), Credit Service escrow and ledger (#91), Notification Service consumer, store and WebSocket push (#111), CI with isolated test orchestration (#115) | Built on `main`; the demo is prepared in [[Milestone D3]]. Appointment to be confirmed (issue #63) |
+| D4 | Final delivery: performance NFRs (#41, #74, #50), final regression (#66), admin overrides | Upcoming |
 
-Sprint 2 ends 2026-10-11. The D2 and D3 mentor appointments were not confirmed at the time of writing (`conflicts.md` row 7).
+Sprint 3 ends 2026-10-23. The D3 mentor appointment in Week 10 was not confirmed at the time of writing.
 
-## Open pull requests
+## Pull requests
 
-| PR | What it is | State |
-|---|---|---|
-| #97 | Stateless session cookie, gateway `auth_request` verification with role enforcement at nginx, `jose` tokens, user-service domain reorganisation. Replaces the Ed25519 model on `main`. Supersedes #95 and #96. | Open, review clean at the last push with 8 unresolved threads; merges cleanly. The team agreed to present `main` for D2 and look at this afterwards |
-| #91 | Persistent credits, RabbitMQ integration, JWT reads in the Credit Service | Open |
+No open pull requests at the time of writing (main @ a5e732b, 2026-10-17). The merged ones that built D3 are listed on [[Milestone D3]].
 
 ## Work tracked in issues
 
@@ -40,10 +41,11 @@ Acceptance criteria live in the GitHub issues, with IDs from D1 (`[F3.2]`) and t
 | Responsive UI verification | #47, #71 |
 | Milestone evidence | #59 (D2), #63 (D3) |
 
-## Known gaps on `main` (2026-09-30)
+## Known gaps on `main` (2026-10-17)
 
-- No last-admin or self-delete guard; a disabled account can still log in.
-- `/admin/` through the gateway renders the student app.
-- Order, Credit and Notification Services are mocks; RabbitMQ has no publisher or consumer.
-- No CI beyond the PR review workflow; no unit tests or lint.
-- Initial credit grant on registration is not designed (no event from the User Service).
+- Credit Service endpoints other than health do not yet all require an authenticated request (#42).
+- The last-admin guard on demote and delete counts roles, not enabled admins (#109).
+- Admin unassign of a courier publishes no event, so the requester is not notified.
+- Performance NFRs (#41, #74, #50) are not measured yet; deferred to Sprint 4.
+
+Fixed since 2026-09-30: last-admin and self-delete guards and the disabled-account login refusal (#104, #107); `/admin/` through the gateway (#103, #105); the three services and the broker (#91, #111, #112); CI, unit tests and lint (#102, #115); the initial credit grant via `user.registered` (#91).

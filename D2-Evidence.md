@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Sonnet 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
+Scope: Marked as the historical D2 record; corrected forward-looking statements and removed links to deleted repo paths.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-09-30
 Scope: Evidence summary compiled from the team's local docs/evidence/d2/README.md and today's re-run of all suites on main @ 57cf5c2 (2026-09-30) with a database inspection. Results only, no interpretation.
 Author review: <to be completed by Reallyeasy1>
@@ -8,6 +12,8 @@ Author review: <to be completed by Reallyeasy1>
 [[Milestone D2]] › Evidence
 
 # D2 Evidence
+
+*Historical record of the D2 progress check (Week 7), as built on `main` @ 43ce6f0 on 2026-09-30. The current system is described on [[Architecture]] and [[Milestone D3]].*
 
 How the D2 acceptance checks were verified, and where the results are. The detailed pass/fail files and the screenshots are kept by the team locally in `docs/evidence/d2/` (git-ignored); this page is the summary.
 
