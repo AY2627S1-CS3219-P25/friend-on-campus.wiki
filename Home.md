@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
-Scope: Page index lists every wiki page, including the new Order, Credit and Notification Service pages; "Where the detail lives" points at the flattened docs/ files on main @ 7f2d972.
+Scope: Pages table: the eight D2 sub-pages are listed only from [[Milestone D2]] now, not in the index.
 Author review: <to be completed by Reallyeasy1>
 
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-17
@@ -37,15 +37,7 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 | [[Frontend Apps]] | Student app and admin portal, screen by screen |
 | [[Deployment and Configuration]] | Containers, healthchecks, gateway routes, environment variables |
 | [[Testing and Evidence]] | The three suites, how to run them, where results are recorded |
-| [[Milestone D2]] | Root of the D2 deliverables: demo script, the questions for both services, diagrams, evidence, decisions |
-| [[D2 Presentation Runbook]] | D2: presentation runbook |
-| [[D2 Demo Script]] | D2: demo script |
-| [[D2 Part 1 User Service]] | D2: Part 1, the User Service questions |
-| [[D2 Part 2 Supplier Service]] | D2: Part 2, the Supplier Service questions |
-| [[D2 Diagrams]] | D2: diagrams |
-| [[D2 Evidence]] | D2: evidence |
-| [[D2 Design Decisions]] | D2: design decisions |
-| [[D2 Screenshots]] | D2: screenshots |
+| [[Milestone D2]] | Historical record of the Week 7 progress check; links to its runbook, demo script, question pages, diagrams, evidence, decisions and screenshots |
 | [[Milestone D3]] | The Week 10 progress check: integrated order and credit lifecycle demo script, consistency trade-offs, implementation evidence |
 | [[Decisions and Open Questions]] | Decision records, conflicts between documents and code |
 | [[Roadmap]] | Milestones, open pull requests, issue map, known gaps |
