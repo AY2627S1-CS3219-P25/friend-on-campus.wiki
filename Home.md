@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
-Scope: Pages table: the eight D2 sub-pages are listed only from [[Milestone D2]] now, not in the index.
+Scope: Page index rebuilt for the as-built system (three new service pages, Mock Services marked historical, links to the flattened docs/ files); the eight D2 sub-pages are listed only from [[Milestone D2]], not in the index.
 Author review: <to be completed by Reallyeasy1>
 
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-17
