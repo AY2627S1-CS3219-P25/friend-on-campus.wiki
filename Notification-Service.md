@@ -1,6 +1,10 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added four more "How it works" subsections: history and marking read over REST, a transient failure and the retry queue, one user with several tabs, start-up and shutdown (Mermaid sequence diagrams with descriptions), drawn from services/notification-service on main @ 6327aac; corrected the socket-states diagram's shutdown edge (hub.close is only called from tests). No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added a "How it works" section: component, event-to-notification, WebSocket session and socket-state diagrams (Mermaid) with descriptions, drawn from services/notification-service on main @ 6327aac. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
 
@@ -110,12 +114,166 @@ stateDiagram-v2
   Connected --> Closed1011 : unread count query failed
   Authenticated --> Closed4401 : token exp reached
   Authenticated --> Terminated : no pong to the previous ping (every 30 s)
-  Authenticated --> Closed1001 : service shutting down
+  Authenticated --> Closed1001 : hub.close() (implemented, called only from the tests, index.ts installs no signal handler)
   Closed4401 --> [*]
   Closed1011 --> [*]
   Closed1001 --> [*]
   Terminated --> [*]
 ```
+
+### History and marking read over REST
+
+```mermaid
+sequenceDiagram
+  actor B as Browser (student app)
+  participant R as notifications/routes.ts
+  participant ST as notifications/store.ts
+  participant DB as notification_db
+  B->>R: GET /api/notifications with unread=true, page, limit (Bearer token)
+  R->>R: authMiddleware, userId = token sub
+  R->>R: page = parseInt or 1, at least 1. limit = parseInt or 20, clamped to 1..100
+  R->>ST: list(userId, unreadOnly, page, limit)
+  par three queries at once
+    ST->>DB: findMany WHERE user_id (AND read_at IS NULL when unread=true)<br/>ORDER BY created_at DESC, id DESC, skip (page-1)*limit, take limit
+  and
+    ST->>DB: count WHERE the same filter (total)
+  and
+    ST->>DB: count WHERE user_id AND read_at IS NULL (unreadCount, always unfiltered)
+  end
+  ST-->>R: items, total, page, limit, totalPages = ceil(total / limit), unreadCount
+  R-->>B: 200 { success, data }
+  B->>R: PATCH /api/notifications/:id/read
+  alt :id is not a UUID
+    R-->>B: 404 NOTIFICATION_NOT_FOUND (the store is not called)
+  else
+    R->>ST: markRead(userId, id)
+    ST->>DB: updateMany SET read_at = now WHERE id AND user_id AND read_at IS NULL
+    ST->>DB: findFirst WHERE id AND user_id
+    alt no row (missing, or another user's notification)
+      ST-->>R: null
+      R-->>B: 404 NOTIFICATION_NOT_FOUND
+    else row found (already-read rows keep their first read_at)
+      ST-->>R: NotificationDTO
+      R-->>B: 200 { success, data: NotificationDTO }
+    end
+  end
+  B->>R: POST /api/notifications/read-all
+  R->>ST: markAllRead(userId)
+  ST->>DB: updateMany SET read_at = now WHERE user_id AND read_at IS NULL
+  ST-->>R: count
+  R-->>B: 200 { success, data: { updated: count } }
+```
+
+The router (`createNotificationRouter`) puts `authMiddleware` in front of all three routes and takes the user id from `res.locals.auth`, never from the request, so a caller can only ever see or change rows with their own `user_id`. The list runs its three queries in parallel (`Promise.all`): the page of rows, the `total` for the current filter, and `unreadCount`, which is always the user's full unread count even when `unread=true` narrows the page. `page` has no upper bound, `limit` is clamped to 1–100 with a default of 20, and anything unparseable falls back to the default.
+
+`markRead` is two statements, not one: the conditional update stamps `read_at` only on an unread row (so a second PATCH keeps the first read time), then `findFirst` by `id` and `user_id` returns the row as it now is. A missing row and another user's row both come back `null` and answer the same 404, and an `:id` that is not a UUID is answered 404 before the store is called. `read-all` returns how many rows the single `updateMany` touched.
+
+### A transient failure and the retry queue
+
+```mermaid
+sequenceDiagram
+  participant Q as notification-service.events
+  participant C as consumer (process)
+  participant H as handler (events.ts)
+  participant P as confirmed publisher
+  participant RQ as notification-service.events.retry
+  participant W as retry worker (forwardRetry)
+  participant DLQ as notification-service.events.dlq
+  Q->>C: order.accepted (prefetch 1)
+  C->>H: parseOrderEvent, toNotification, store.insert
+  H--xC: throws (for example the database is down)
+  C->>C: classifyNotificationFailure: not InvalidNotificationEvent, so transient
+  alt retry count below NOTIFICATION_RETRY_LIMIT (30)
+    C->>P: publish to exchange notification-service.events.retry, key notification-service.events.retry<br/>headers: x-notification-retry-count = n + 1, x-notification-original-routing-key = order.accepted,<br/>x-notification-not-before = now + 2000 ms, failure category and reason, failed-at
+    P-->>C: publisher confirm (10 s timeout)
+    C->>Q: ack the original (only after the confirm)
+    RQ->>W: the retry copy (its own channel, prefetch 1)
+    W->>W: sleep until x-notification-not-before (at most NOTIFICATION_RETRY_DELAY_MS)
+    W->>P: publish through the default exchange to notification-service.events, headers kept
+    P-->>W: confirm
+    W->>RQ: ack the retry copy
+    Q->>C: the same message again, routing key read from x-notification-original-routing-key
+    C->>H: handler runs again
+  else 30 retries used
+    C->>P: publish to notification-service.events.dlx, key notification-service.events.dlq, same headers
+    P-->>C: confirm
+    C->>Q: ack the original
+    P->>DLQ: stored, nothing consumes it
+  end
+  note over C,DLQ: InvalidNotificationEvent is permanent and takes the dead-letter branch on the first failure, whatever the count.
+```
+
+Every failure ends with an `ack` of the original, but only after the copy has been confirmed by the broker, so a crash in the middle leaves the original unacknowledged and RabbitMQ redelivers it. The retry path is two durable queues and a worker rather than a TTL: `forwardRetry` reads the `x-notification-not-before` header, sleeps the remaining time (capped at the configured delay), and republishes through the default exchange with the main queue's name as the routing key, so only this service's queue receives the copy. With the defaults (2 s, 30 retries) a message gets about a minute of retries before it is dead-lettered. `classifyNotificationFailure` knows only two classes: `InvalidNotificationEvent` is permanent and anything else is transient, so a database outage, a Prisma error or a bug in the handler are all retried. The dead-letter queue is declared by the service itself (`notification-service.events.dlx`, not the shared `campus.events.dlx`) and nothing reads from it.
+
+### One user, several tabs
+
+```mermaid
+sequenceDiagram
+  participant T1 as Tab 1
+  participant T2 as Tab 2
+  participant H as ws/hub.ts
+  participant D as createDeliver
+  participant DB as notification_db
+  participant R as REST routes
+  T1->>H: AUTH frame, valid token
+  H-->>T1: AUTH_OK
+  T2->>H: AUTH frame, same user
+  H-->>T2: AUTH_OK
+  note over H: byUser.get(userId) is a Set of the two sockets
+  D->>DB: INSERT notifications ... ON CONFLICT (event_id) DO NOTHING RETURNING
+  DB-->>D: one row
+  D->>H: push(requesterId, NotificationDTO)
+  H-->>T1: NOTIFICATION frame
+  H-->>T2: NOTIFICATION frame
+  note over H: push returns 2, the number of open sockets sent to
+  T1->>R: PATCH /api/notifications/:id/read
+  R->>DB: read_at stamped
+  R-->>T1: 200
+  note over H,T2: nothing is pushed about read state, Tab 2 learns it at its next GET /api/notifications
+  H->>T2: ping (every 30 s)
+  note over T2: no pong before the next tick
+  H->>T2: terminate, close handler removes it from the Set
+  D->>H: push(requesterId, next notification)
+  H-->>T1: NOTIFICATION frame
+  note over H: push returns 1
+```
+
+The hub keeps one `Set` of sockets per user id (`byUser`) and `push` writes the same frame to every socket in that set whose `readyState` is open, returning the count. The notification row is written once per `eventId` whatever the number of sockets, because the insert, not the push, is the deduplicated step (see "From an order event to a notification"). The hub only ever sends `AUTH_OK` and `NOTIFICATION` frames: marking a row read over REST changes the database and nothing else, so another tab of the same user keeps its own badge until it fetches history again. The ping loop runs over every socket (`all`), terminates any socket that did not answer the previous ping, and the socket's close handler removes it from its user's set (and drops the set when it becomes empty), so a dead tab stops counting in `connectionCount` and stops receiving pushes.
+
+### Start-up and shutdown
+
+```mermaid
+sequenceDiagram
+  participant N as node dist/index.js
+  participant A as @campus-errand/auth
+  participant MQ as RabbitMQ
+  participant DB as notification_db
+  participant GW as gateway healthcheck
+  note over N: container command: prisma migrate deploy, then exec node dist/index.js (no seed)
+  N->>N: config.ts reads env (dotenv), throws on a bad NOTIFICATION_RETRY_* integer
+  N->>A: authMiddleware(config.auth) and createSocketAuthenticator: readPublicKey
+  alt JWT_PUBLIC_KEY is not a 59-character Base64URL string
+    A--xN: throw, the process exits before listening
+  end
+  N->>N: createApp (REST), http.createServer, WebSocketServer attached to the same server
+  N->>N: server.listen(8005) - /health answers UP from here on, /ready answers 503
+  N->>MQ: amqp.connect (5 s timeout)
+  N->>MQ: three channels: consume, retry, confirm (publisher)
+  N->>MQ: assertExchange campus.events (topic), notification-service.events.retry (direct), notification-service.events.dlx (direct)
+  N->>MQ: assertQueue notification-service.events, .retry, .dlq (all durable)
+  N->>MQ: bind the main queue to campus.events for the seven order.* keys,<br/>the retry queue to the retry exchange, the dlq to the dlx
+  N->>MQ: prefetch 1 on the consume and retry channels, start both consumers
+  N->>N: consumerReady = consumer.isReady (true)
+  GW->>N: GET /ready
+  N->>DB: SELECT 1 (store.ping)
+  N-->>GW: 200 READY when the consumer is ready and the database answers, otherwise 503
+  note over N,MQ: any later connection or channel error or close: onFatal logs, process.exit(1), Compose restarts (restart: unless-stopped)
+  note over N: SIGTERM: no handler is installed, the process ends at once (init: true forwards the signal).<br/>hub.close (close 1001 to every socket) and consumer.close exist but are not called from index.ts
+```
+
+`index.ts` wires the pieces in this order: store and hub, the Express app, the shared HTTP server with the `WebSocketServer` on it, `listen`, and only then `startNotificationConsumer`. The public key is read when `authMiddleware` and the socket authenticator are created, so a missing or malformed `JWT_PUBLIC_KEY` stops the process before it listens. Prisma connects lazily on the first query; there is no explicit connect or migration step inside the process, the container command runs `prisma migrate deploy` first. `/health` reports `UP` with `activeWsClients` and `rabbitmq: UP|DOWN` as soon as the server listens, while `/ready` (the Compose healthcheck, every 5 s, 10 retries after a 10 s start period) needs both the consumer flag and a `SELECT 1`.
+
+Shutdown is abrupt as built: `index.ts` installs no signal handler, so a `SIGTERM` from Compose ends the process immediately. In-flight messages are left unacknowledged and redelivered after restart, and open sockets simply drop (clients reconnect with backoff). The hub's `close()` (which would send close code 1001 to every socket and stop the ping timer) and the consumer's `close()` (cancel the consumers, wait for in-flight handlers, close channels and the connection) are implemented but have no caller outside the tests. A broker failure at any time after start-up is fatal: `onFatal` logs and calls `process.exit(1)`, and the container's restart policy brings it back.
 
 ## Run
 

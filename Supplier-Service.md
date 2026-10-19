@@ -1,6 +1,10 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added five more "How it works" subsections: reading one supplier and the Order Service's use of it, updating a supplier, soft / permanent delete and toggle, seeding on every boot, request handling and errors (Mermaid sequence diagrams and flowcharts with descriptions), drawn from services/supplier-service, services/order-service/src/clients/supplier.client.ts and the Dockerfile on main @ 6327aac. No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added a "How it works" section: component, list-query pipeline, create-with-duplicate-check and availability diagrams (Mermaid) with descriptions, drawn from services/supplier-service on main @ 6327aac. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
 
@@ -101,6 +105,142 @@ stateDiagram-v2
 ```
 
 There is no `version` column, so two admins editing the same record are last-write-wins, and `DELETE` does not check whether any order references the supplier (orders keep the `supplierName` and `campusZone` copied at creation).
+
+### Reading one supplier, and how the Order Service uses it
+
+```mermaid
+sequenceDiagram
+  actor Req as Requester
+  participant OS as order-service
+  participant SC as clients/supplier.client.ts
+  participant R as supplierRoutes.ts getSupplier
+  participant DB as supplier_db
+  Req->>OS: POST /api/orders {supplierId, ...}
+  OS->>OS: supplierId must be a UUID (400 otherwise)
+  OS->>SC: getSupplier(supplierId)
+  SC->>R: GET /api/suppliers/:id (no token, 4 s timeout)
+  R->>DB: findUnique by id
+  alt no row by id
+    R->>DB: findUnique by supplierCode
+  end
+  alt still no row
+    R-->>SC: 404 { success false, error "Supplier '<id>' not found" }
+    SC-->>OS: not_found
+    OS-->>Req: 400 Selected supplier does not exist or is invalid
+  else timeout, network error, or any status other than 2xx, 400, 404
+    SC-->>OS: unavailable
+    OS-->>Req: 503 Supplier service is temporarily unavailable
+  else 200 { success true, data }
+    R-->>SC: the supplier row
+    SC-->>OS: found {id, name, campusZone or "Campus", isActive}
+    alt isActive is false
+      OS-->>Req: 400 Selected supplier is currently inactive
+    else active
+      OS->>OS: continue with the escrow reserve, copy supplierName and campusZone onto the order
+    end
+  end
+```
+
+`getSupplier` in `supplierRoutes.ts` resolves `:id` twice: `getSupplierById` (the uuid primary key) and, when that returns nothing, `getSupplierByCode` (the unique `supplierCode`, for example `SUP-007`). The Order Service only ever sends a uuid, because `validateCreateOrderRequest` in `order.service.ts` rejects anything else before the call. On the order side `supplier.client.ts` folds the answer into three kinds: `not_found` for a 404 or 400 (and for a 200 whose body has no `data`), `unavailable` for a timeout, a network error or any other non-2xx status, and `found` with `campusZone` defaulting to `Campus` when the row has none. `handleCreateOrder` maps those to 400, 503 and 400 as shown, then copies `name` and `campusZone` onto the new order; the supplier row itself is not touched. Listing, filtering and paging are covered under [Listing: filter in SQL, sort and page in memory](#listing-filter-in-sql-sort-and-page-in-memory).
+
+### Updating a supplier
+
+```mermaid
+sequenceDiagram
+  actor A as Admin
+  participant R as supplierRoutes.ts updateSupplier
+  participant REPO as supplierRepository.ts
+  participant DB as supplier_db
+  A->>R: PUT /api/suppliers/:id (Bearer token, role ADMIN), any subset of fields
+  R->>REPO: getSupplierById(id), uuid only
+  alt no row
+    R-->>A: 404 Supplier '<id>' not found
+  else row found
+    R->>R: name, category, building, floor: absent is fine, present but blank after trim is 400 "<field> cannot be empty"
+    R->>R: effective = body value if sent, else the stored value, trimmed
+    R->>REPO: findDuplicateLocation(effective name, category, building, floor, excludeId = id)
+    REPO->>DB: findFirst, all four equal ignoring case, id not equal to this record
+    alt another record matches
+      R-->>A: 409 with duplicate {name, category, building, floor}
+    else no match
+      R->>REPO: updateSupplier(id, body)
+      REPO->>DB: UPDATE only the fields that were sent (text trimmed, category as sent, isActive as sent)
+      alt the unique index suppliers_location_case_insensitive_uq fires (a concurrent write took the spot)
+        DB-->>R: P2002
+        R-->>A: 409 without the duplicate object
+      else updated
+        R-->>A: 200 { data: supplier, message "Supplier updated successfully" }
+      end
+    end
+  end
+```
+
+A `PUT` is a partial update: `updateSupplier` in `supplierRepository.ts` copies only the keys present in the body into the Prisma `data`, trimming every text field except `category`, and `isActive` can be set directly this way (the same effect as a toggle). The duplicate pre-check runs on the merged, post-update values so that editing an unrelated field never trips over the record's own name and location. `:id` must be the uuid here: unlike `GET /:id`, the write routes do not fall back to `supplierCode`. The `suppliers` table has no `version` column, so two admins saving the same record are last-write-wins.
+
+### Soft delete, permanent delete and toggle
+
+```mermaid
+flowchart TD
+  T["PATCH /api/suppliers/:id/toggle"] --> TL["findUnique by uuid"]
+  TL --> TF{"row?"}
+  TF -- no --> N404["404 Supplier '<id>' not found"]
+  TF -- yes --> TU["UPDATE is_active = NOT is_active"]
+  TU --> TR["200 { data: the updated row,<br/>message: Supplier activated / deactivated successfully }"]
+  D["DELETE /api/suppliers/:id"] --> DL["getSupplierById, uuid only"]
+  DL --> DF{"row?"}
+  DF -- no --> N404
+  DF -- yes --> DP{"query permanent = true?"}
+  DP -- no --> SOFT["UPDATE is_active = false"]
+  SOFT --> SR["200 { success, message: Supplier marked as inactive<br/>(soft delete to preserve order history) }"]
+  DP -- yes --> HARD["DELETE the row"]
+  HARD --> HR["200 { success, message: Supplier permanently deleted }"]
+```
+
+Toggle and soft delete both write `is_active` only; a soft-deleted supplier is an ordinary inactive row that `PATCH /:id/toggle` (or `PUT` with `isActive: true`) brings back, which is why the [Availability](#availability) state machine has no separate "deleted" state. The delete responses carry no `data`, only `success` and `message`. A permanent delete is a plain `prisma.supplier.delete`: nothing checks whether orders reference the supplier, and a seeded supplier removed this way is recreated by the next container boot (next subsection). Any database error on these routes is a 500 with `err.message`.
+
+### Seeding on every boot
+
+```mermaid
+flowchart TD
+  CMD["container CMD: prisma migrate deploy,<br/>then node dist/database/seed.js,<br/>then exec node dist/index.js"] --> READ["read data/csv/supplier-seed-data.csv<br/>(UTF-8, falls back to windows-1252), 21 data rows"]
+  READ --> HDR{"header equals the 10 expected columns?"}
+  HDR -- no --> FAIL["throw: seed logs [seed] Failed,<br/>exit code 1, the service does not start"]
+  HDR -- yes --> ROW["for row i: supplierCode = SUP-00i (by position),<br/>Building and Floor required, Latitude / Longitude numeric or empty,<br/>campusZone derived from the building name,<br/>exactLocation = Location Description or Building Level Floor"]
+  ROW --> BAD{"row valid?"}
+  BAD -- no --> FAIL
+  BAD -- yes --> UP["upsert by supplierCode"]
+  UP --> EX{"row exists?"}
+  EX -- no --> CR["create with isActive true"]
+  EX -- yes --> UPD["overwrite name, campusZone, exactLocation, category,<br/>description, building, floor, latitude, longitude,<br/>times and imageUrl. Keep isActive, id, createdAt"]
+  CR --> NEXT{"more rows?"}
+  UPD --> NEXT
+  NEXT -- yes --> ROW
+  NEXT -- no --> DONE["[seed] Done. created=n updated=m"] --> START["node dist/index.js, GET /health answers UP"]
+```
+
+`seed.ts` parses the CSV itself (quoted fields, Windows line endings) and assigns codes by row position, so row 7 of the file is always `SUP-007`; renumbering the CSV renumbers the suppliers. `mapBuildingToCampusZone` turns the building name into one of the zones the apps filter by (`COM3`, `UTown`, `PGPR`, `Central Lib`, `FASS`, `Science`, `Engineering`, otherwise the building name itself, or `Kent Ridge` when empty). On an existing row the upsert rewrites every descriptive column but leaves `isActive` alone, so an admin's soft delete of a seeded supplier survives a restart, while an admin's edit of its name or location is undone. Rows are upserted one by one without a transaction: a bad row stops the seed with `process.exitCode = 1` after the earlier rows were already written, and because the Dockerfile chains the three commands with `&&`, the service process is not started. `npm run db:seed` on the host does the same, minus the start-up consequence.
+
+### Request handling and errors
+
+```mermaid
+flowchart LR
+  REQ["request to /api/suppliers"] --> ROUTE{"route"}
+  ROUTE -- "GET /, GET /:id" --> H["handler"]
+  ROUTE -- "POST, PUT, PATCH, DELETE" --> AUTH["authMiddleware<br/>(@campus-errand/auth)"]
+  AUTH -- "no Bearer header" --> E401a["401 MISSING_TOKEN"]
+  AUTH -- "exp passed" --> E401b["401 TOKEN_EXPIRED"]
+  AUTH -- "bad signature, issuer, audience or shape" --> E401c["401 INVALID_TOKEN"]
+  AUTH -- "verified, res.locals.auth set" --> ADM["requireAdmin"]
+  ADM -- "role is not ADMIN" --> E403["403 ADMIN_REQUIRED"]
+  ADM -- ADMIN --> H
+  H -- "required field missing or blank" --> E400["400 { success false, error }"]
+  H -- "unknown uuid (or code, on GET)" --> E404["404 Supplier '<id>' not found"]
+  H -- "same name, category, building, floor" --> E409["409 + duplicate object,<br/>or 409 alone on P2002"]
+  H -- "any other throw" --> E500["500 { success false, error: err.message }"]
+  H -- ok --> OK["200 or 201 { success true, data, message }"]
+```
+
+`createSupplierRouter` in `supplierRoutes.ts` receives the two middlewares from `index.ts`, where `authMiddleware` is built once from `JWT_PUBLIC_KEY` (start-up throws without it), `JWT_ISSUER` and `JWT_AUDIENCE`. The middleware errors use the shared shape `{ success: false, error, code }`; the handlers' own errors are `{ success: false, error }` with `duplicate` added on a 409 from the pre-check. Every handler is a try/catch that turns an unexpected throw into a 500 carrying the error message. The service has no `/ready` route; Compose polls `GET /health` (every 5 s, 10 retries, 10 s start period) before the gateway is allowed to start (the Order Service waits only for postgres and rabbitmq).
 
 ## Run
 

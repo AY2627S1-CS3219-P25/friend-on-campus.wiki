@@ -1,6 +1,10 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added six more "How it works" subsections: courier path (pickup, deliver, confirm), requester cancel, admin intervention, a request through the service, start-up and shutdown, listing and activity (Mermaid sequence diagrams and flowcharts with descriptions), drawn from services/order-service on main @ 6327aac. No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added a "How it works" section: component, state-machine, order-creation, single-winner accept, outbox relay and expiry sweeper diagrams (Mermaid) with descriptions, drawn from services/order-service on main @ 6327aac. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
 
@@ -174,6 +178,238 @@ flowchart TD
 ```
 
 The sweeper is the only transition that does not use the `version` column: `status = 'OPEN'` alone is enough, because the only competing writers (accept, cancel, admin cancel) all change the status. A failing sweep is logged and retried at the next tick. Before the sweeper runs, an overdue `OPEN` order is already hidden from `GET /api/orders` and refused by accept with 409.
+
+### Courier path: pickup, deliver, confirm
+
+```mermaid
+sequenceDiagram
+  actor Cour as Courier
+  actor Req as Requester
+  participant OS as order-service
+  participant DB as order_db
+  participant MQ as campus.events
+  participant CS as credit-service
+  Cour->>OS: POST /api/orders/:id/pickup
+  OS->>DB: findOrderById (uuid or orderCode)
+  alt no row
+    OS-->>Cour: 404
+  end
+  OS->>DB: BEGIN, SELECT the order
+  alt courier_id is not the caller
+    OS-->>Cour: 403 only the assigned courier can mark this errand as picked up
+  else status is not ACCEPTED
+    OS-->>Cour: 409 cannot mark errand as picked up from status X
+  else checks pass
+    OS->>DB: UPDATE orders SET status = IN_TRANSIT, picked_up_at = now, version + 1<br/>WHERE id AND status = ACCEPTED AND version = read AND courier_id = caller
+    alt 0 rows
+      OS-->>Cour: 409 errand was modified concurrently
+    else 1 row
+      OS->>DB: INSERT outbox_events order.in_transit (courierUsername when the token has it), COMMIT
+      OS-->>Cour: 200 IN_TRANSIT
+      OS-)MQ: order.in_transit via the relay
+    end
+  end
+  Cour->>OS: POST /api/orders/:id/deliver
+  OS->>DB: same shape, courier_id = caller, status IN_TRANSIT to DELIVERED, delivered_at = now
+  OS->>DB: INSERT outbox_events order.delivered, COMMIT
+  OS-->>Cour: 200 DELIVERED
+  OS-)MQ: order.delivered via the relay
+  Req->>OS: POST /api/orders/:id/complete
+  OS->>DB: BEGIN, SELECT the order
+  alt requester_id is not the caller
+    OS-->>Req: 403 only the requester can confirm delivery
+  else status is not DELIVERED
+    OS-->>Req: 409 errand must be DELIVERED first
+  else checks pass
+    OS->>DB: UPDATE orders SET status = COMPLETED, completed_at = now, version + 1<br/>WHERE id AND status = DELIVERED AND version = read AND requester_id = caller
+    OS->>DB: INSERT outbox_events order.completed (courierId, rewardCredits), COMMIT
+    OS-->>Req: 200 COMPLETED
+    OS-)MQ: order.completed via the relay
+    MQ-)CS: settle the escrow to the courier
+  end
+```
+
+`handlePickupOrder`, `handleDeliverOrder` and `handleCompleteOrder` in `order.service.ts` each look the order up once (404 if missing), build the event with a fresh `eventId`, then hand it to the repository function of the same name in `order.repository.ts`. Inside the transaction the actor check comes before the state check, so a stranger gets 403 even on an order in the wrong state. The `updateMany` clause names the actor column as well as the status and version, and a zero-row result is a 409 even though the read a moment earlier passed. After the commit the service calls `outboxRelay.trigger()` so the event normally leaves at once (see "Outbox relay" above).
+
+The `courierUsername` on `order.in_transit` and `order.delivered` is the `username` claim of the caller's token, passed from `order.routes.ts` through `resolvePrincipal`; a token without the claim produces an event without the field. `order.completed` carries `courierId` (empty string if the row had none) and `rewardCredits`, which is what the Credit Service needs to settle.
+
+### Requester cancel
+
+```mermaid
+sequenceDiagram
+  actor Req as Requester
+  participant OS as order-service
+  participant DB as order_db
+  participant MQ as campus.events
+  participant CS as credit-service
+  Req->>OS: POST /api/orders/:id/cancel
+  OS->>DB: findOrderById
+  alt no row
+    OS-->>Req: 404
+  end
+  OS->>DB: BEGIN, SELECT the order
+  alt requester_id is not the caller
+    OS-->>Req: 403 only the requester can cancel this errand
+  else IN_TRANSIT, DELIVERED or COMPLETED
+    OS-->>Req: 409 already picked up or completed
+  else CANCELLED or EXPIRED
+    OS-->>Req: 409 already in terminal state
+  else OPEN or ACCEPTED
+    OS->>DB: UPDATE orders SET status = CANCELLED, courier_id = NULL, version + 1<br/>WHERE id AND status = read status AND version = read AND requester_id = caller
+    alt 0 rows (accepted, expired or cancelled in between)
+      OS-->>Req: 409 errand was modified concurrently
+    else 1 row
+      OS->>DB: INSERT outbox_events order.cancelled (orderCode, requesterId, rewardCredits), COMMIT
+      OS-->>Req: 200 CANCELLED
+      OS-)MQ: order.cancelled via the relay
+      MQ-)CS: refund the escrow to the requester
+      MQ-)MQ: notification-service acknowledges, no notification
+    end
+  end
+```
+
+A requester may cancel while the order is `OPEN` or `ACCEPTED` (`handleCancelOrder` in `order.repository.ts`); from `ACCEPTED` the row's `courier_id` is set to `NULL` while `accepted_at` and `courier_contact_note` are left as they were. The conditional update matches on the status that was read, so a cancel racing an accept (or the expiry sweeper) ends with a 409 for whichever write came second. The courier is not told: `order.cancelled` is acknowledged by the Notification Service without a row, and the only downstream effect is the refund in the Credit Service.
+
+### Admin intervention
+
+```mermaid
+sequenceDiagram
+  actor Adm as Admin portal
+  participant R as order.routes.ts
+  participant S as order.service.ts
+  participant DB as order_db
+  participant MQ as campus.events
+  Adm->>R: POST /api/orders/:id/admin/cancel { reason, expectedVersion? }
+  R->>R: authenticate, then ensureAdminRole
+  alt role is not ADMIN
+    R-->>Adm: 403 administrator access is required
+  end
+  R->>S: adminCancelOrder(id, adminId, body)
+  S->>S: reason required, trimmed, 1 to 500 characters (else 400)
+  S->>DB: findOrderById (404 if missing)
+  S->>DB: BEGIN, SELECT the order
+  alt COMPLETED, CANCELLED or EXPIRED
+    S-->>Adm: 409 already in terminal state
+  else expectedVersion sent and differs from the row
+    S-->>Adm: 409 modified concurrently (expected v, got w)
+  else
+    S->>DB: UPDATE orders SET status = CANCELLED, version + 1,<br/>special_notes = notes + " | [Admin Cancel by adminId: reason]"<br/>WHERE id AND status = read status AND version = read
+    S->>DB: INSERT outbox_events order.cancelled (rewardCredits), COMMIT
+    S-->>Adm: 200 CANCELLED
+    S-)MQ: order.cancelled via the relay
+  end
+  note over Adm,MQ: /admin/complete: only from DELIVERED, tag [Admin Force-Complete by ...], completed_at = now, writes order.completed
+  note over Adm,MQ: /admin/unassign: only from ACCEPTED, tag [Admin Courier Unassign by ...], clears courier_id, accepted_at and courier_contact_note, back to OPEN, writes no outbox row and does not trigger the relay
+```
+
+The three admin routes share one shape (`handleAdminCancelOrder`, `handleAdminCompleteOrder`, `handleAdminUnassignOrder` in `order.repository.ts`): the audit tag is appended to `special_notes` with a `" | "` separator (or becomes the whole field when it was empty), the row is updated with the same `status` and `version` clause as the user routes, and `expectedVersion` from the portal is compared against the row before that update. Admin cancel is allowed from any non-terminal state, `IN_TRANSIT` and `DELIVERED` included, and keeps `courier_id` on the row. The role check is the only place in the service that reads `role`: `ensureAdminRole` runs after `authenticate` and answers 401 when there is no principal and 403 when the role is not `ADMIN`.
+
+### A request through the service
+
+```mermaid
+flowchart TD
+  IN["HTTP request on /api/orders/..."] --> JSON{"express.json parses the body?"}
+  JSON -- no --> E400J["400 Invalid JSON request body<br/>(app-level jsonParseErrorHandler)"]
+  JSON -- yes --> AUTH{"authenticate"}
+  AUTH -- "JWT_PUBLIC_KEY set:<br/>@campus-errand/auth authMiddleware" --> TOK{"Bearer token valid?"}
+  AUTH -- "no key and ORDER_DEV_AUTH=1:<br/>x-user-id and x-user-role headers" --> DEV{"x-user-id present?"}
+  TOK -- "missing" --> E401["401 MISSING_TOKEN"]
+  TOK -- "expired" --> E401b["401 TOKEN_EXPIRED"]
+  TOK -- "bad signature, issuer, audience or shape" --> E401c["401 INVALID_TOKEN"]
+  DEV -- no --> E401d["401 missing authentication token or x-user-id header"]
+  TOK -- ok --> P["res.locals.auth = { userId, sessionId, role, username? }"]
+  DEV -- yes --> P
+  P --> ADM{"/admin/* route?"}
+  ADM -- "yes, ensureAdminRole" --> ROLE{"role is ADMIN?"}
+  ROLE -- no --> E403a["403 Administrator access is required"]
+  ROLE -- yes --> H
+  ADM -- no --> H["route handler: parse page and limit,<br/>resolvePrincipal"]
+  H -- "page or limit not an integer at least 1, limit above 100" --> E400p["400 OrderValidationError"]
+  H --> SVC["order.service.ts handler"]
+  SVC -- "body or reason fails validation,<br/>supplier missing or inactive,<br/>escrow refused, self-accept" --> E400["400"]
+  SVC -- "supplier-service unreachable or 5xx" --> E503["503"]
+  SVC -- "findOrderById returns null" --> E404["404"]
+  SVC --> REPO["order.repository.ts<br/>one transaction: read, check, conditional update, outbox row"]
+  REPO -- "caller is not the courier or requester" --> E403["403 OrderAuthorizationError"]
+  REPO -- "wrong status, expired, 0 rows updated,<br/>expectedVersion mismatch" --> E409["409 OrderStateConflictError"]
+  REPO -- committed --> OK["200 or 201 { success, data, message }<br/>then outboxRelay.trigger()"]
+  SVC -- "anything that is not an OrderError" --> E500["500 Internal server error<br/>(domainErrorHandler)"]
+```
+
+Every route is wrapped by `asyncRoute`, which forwards a rejected promise to the router's `domainErrorHandler`: an `OrderError` subclass answers with its own status (`OrderValidationError` and `SelfAcceptForbiddenError` 400, `OrderAuthorizationError` 403, `OrderNotFoundError` 404, `OrderStateConflictError` 409, the plain `OrderError('...', 503)` for an unreachable Supplier Service), anything else is logged and answered 500. The body is always `{ success: false, error }`; only the auth middleware adds a `code`.
+
+`buildAuthMiddleware` in `index.ts` chooses the authentication once at start-up. With `JWT_PUBLIC_KEY` set it is the shared `authMiddleware`; without it the process refuses to start unless `ORDER_DEV_AUTH` is `1` or `true`, in which case the identity is taken from the `x-user-id` header (role from `x-user-role`, default `STUDENT`, session id `dev-session`) and a warning is logged.
+
+### Start-up and shutdown
+
+```mermaid
+sequenceDiagram
+  participant P as process
+  participant IDX as index.ts main()
+  participant DB as order_db (Prisma)
+  participant W as relay and sweeper
+  participant PUB as event.publisher.ts
+  participant HTTP as Express server
+  P->>IDX: node dist/index.js
+  IDX->>IDX: buildAuthMiddleware (throws without JWT_PUBLIC_KEY unless ORDER_DEV_AUTH)
+  IDX->>DB: prisma.$connect()
+  IDX->>DB: findFirst on orders and outbox_events (errors ignored, a table probe)
+  IDX->>PUB: createRabbitMQPublisher (no connection yet)
+  IDX->>W: createOutboxRelay, createExpirySweeper
+  IDX->>W: relay.start(): one pass now, then every 2 s
+  IDX->>W: sweeper.start(): one sweep now, then every 30 s
+  W->>PUB: first publish: amqp.connect (5 s timeout), createConfirmChannel
+  IDX->>HTTP: createApp, app.listen(PORT)
+  note over IDX,HTTP: /health answers UP at once, /ready answers 200 only while SELECT 1 succeeds and no shutdown has begun
+  alt main() throws or the server emits error
+    IDX->>IDX: shutdown(failed = true), exit code 1
+  end
+  P->>IDX: SIGTERM or SIGINT (once)
+  IDX->>IDX: stopping = true (/ready now 503)
+  IDX->>W: sweeper.stop(): clear the timer (an in-flight sweep finishes on its own)
+  IDX->>W: relay.stop(): clear the timer, await the pass in progress
+  IDX->>PUB: publisher.close(): refuse new publishes, close channel then connection
+  IDX->>HTTP: server.close(): stop accepting, wait for open requests
+  IDX->>DB: prisma.$disconnect()
+  IDX-->>P: exit (code 1 if any step failed)
+```
+
+Start-up is `main()` in `index.ts`. Nothing talks to RabbitMQ until the relay's first pass finds a `PENDING` row: `createRabbitMQPublisher` connects lazily inside `getChannel()` on the first publish, with the `RABBITMQ_TIMEOUT_MS` connect timeout, and a publish while the broker is down simply returns `false` so the row stays `PENDING` (see "Outbox relay"). The two worker timers are `unref`'d, so they never keep the process alive on their own.
+
+Shutdown runs once, whichever signal arrives first, in the order shown; there is no overall deadline, so a request still open when `server.close()` is called is waited for. The readiness probe flips to 503 at the first step, which is what Compose and the gateway healthcheck see. A write that lands between `relay.stop()` and `server.close()` still commits its outbox row, which the next start-up's first relay pass publishes.
+
+### Listing and activity
+
+```mermaid
+flowchart TD
+  subgraph LIST["GET /api/orders"]
+    L0["page and limit: integers at least 1, limit at most 100,<br/>defaults 1 and 50"] --> L1{"status"}
+    L1 -- "absent or OPEN" --> L2["status = OPEN AND expires_at after now"]
+    L1 -- "ALL" --> L3["no status filter"]
+    L1 -- "anything else" --> L4["status = value upper-cased<br/>(no check that it is a real status)"]
+    L2 --> L5
+    L3 --> L5
+    L4 --> L5["campusZone: trimmed, case-insensitive equality<br/>search: case-insensitive contains over<br/>order_code, item_description, dropoff_location, supplier_name"]
+    L5 --> L6["findMany ORDER BY created_at DESC<br/>skip (page - 1) x limit, take limit"]
+    L5 --> L7["count with the same WHERE"]
+    L6 --> L8["{ data: OrderDTO[], total }"]
+    L7 --> L8
+  end
+  subgraph ACT["GET /api/orders/user/activity"]
+    A0["every order where requester_id = me OR courier_id = me,<br/>newest first"] --> A1{"for each row"}
+    A1 -- "I am the requester" --> A2{"COMPLETED, CANCELLED, EXPIRED,<br/>or OPEN with expires_at at or before now?"}
+    A2 -- yes --> AH["history"]
+    A2 -- no --> AR["requested"]
+    A1 -- "I am the courier" --> A3{"status"}
+    A3 -- "ACCEPTED, IN_TRANSIT, DELIVERED" --> AD["delivering"]
+    A3 -- "COMPLETED" --> AH2["history (once, even if I was also the requester)"]
+    A3 -- "anything else" --> AN["not listed"]
+  end
+```
+
+`handleListOrders` in `order.repository.ts` builds one Prisma `where` object and runs `findMany` and `count` together, so `total` counts the filtered set, not the page. The default view is the open feed: `OPEN` and not yet due, which is why an overdue order disappears from the list before the sweeper marks it `EXPIRED`. `status=ALL` is what the admin portal sends.
+
+`handleGetUserActivity` loads the caller's orders in one query and partitions them in memory: an order the caller requested goes to `requested` until it reaches a terminal state or passes its `expiresAt`, an order the caller is delivering stays in `delivering` until it is completed. A courier's order that was admin-cancelled keeps `courier_id` but is `CANCELLED`, so it appears in neither list for the courier; a requester-cancelled order has its courier cleared and is gone from the courier's query altogether.
 
 ## Run
 

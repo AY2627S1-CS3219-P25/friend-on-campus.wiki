@@ -1,6 +1,10 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added five more "How it works" subsections: profile and password change, deleting an account, account states, issuing and verifying a token, start-up / seed / shutdown (Mermaid sequence, state and flow diagrams with descriptions), drawn from services/user-service and packages/auth on main @ 6327aac. No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added a "How it works" section: component, registration, login/refresh/logout, session-lifecycle and last-admin-guard diagrams (Mermaid) with descriptions, drawn from services/user-service on main @ 6327aac. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
 
@@ -142,6 +146,170 @@ flowchart TD
 ```
 
 The advisory lock serialises every admin-membership change across all instances of the service, so two concurrent demotions cannot both pass the count check. `toggle-role` additionally refuses the caller's own id at the route layer (403 `SELF_ACTION_FORBIDDEN`) before any of this runs.
+
+### Profile and password change
+
+```mermaid
+sequenceDiagram
+  actor U as Browser
+  participant R as users/user-routes.ts
+  participant M as users/user-module.ts
+  participant DB as user_db
+  note over R: router.use(authMiddleware), every /api/users route needs a Bearer token
+  U->>R: GET /api/users/me
+  R->>M: getOwnProfile(userId from the token)
+  M->>DB: SELECT users WHERE id
+  alt row gone (account deleted after the token was issued)
+    M-->>U: 404 USER_NOT_FOUND
+  else
+    M-->>U: 200 { user: userId, username, email, userRole, status }
+  end
+  U->>R: PATCH /api/users/me { username }
+  R->>M: updateOwnProfile
+  M->>M: body must have exactly one key, username, 1 to 50 characters after trim
+  M->>DB: UPDATE users SET username WHERE id
+  alt users_username_case_insensitive_uq fires (23505 or P2002)
+    M-->>U: 409 DUPLICATE_USERNAME
+  else updated
+    M-->>U: 200 { user }
+  end
+  U->>R: PUT /api/users/me/password { currentPassword, newPassword }
+  R->>M: changePassword
+  M->>M: currentPassword must be a string, newPassword 8 to 24 characters
+  M->>DB: SELECT users WHERE id
+  M->>M: scrypt verify currentPassword against the stored hash
+  alt mismatch
+    M-->>U: 401 INVALID_CURRENT_PASSWORD
+  else matches
+    M->>M: scrypt hash newPassword
+    M->>DB: UPDATE users SET password_hash = new WHERE id AND password_hash = the hash just verified
+    alt 0 rows (the hash changed in between)
+      M-->>U: 401 INVALID_CURRENT_PASSWORD
+    else 1 row
+      M-->>U: 204, sessions untouched
+    end
+  end
+```
+
+The profile is read-mostly: `PATCH /me` refuses any body that is not exactly `{ username }` (400 `INVALID_INPUT`, "Only username can be updated"), so email and role cannot change through this route. The password update in `user-repository.ts` (`updatePassword`) is a conditional `updateMany` on `id` and the `passwordHash` that was just verified; a concurrent change makes it match zero rows and the route answers the same 401 as a wrong password. Nothing touches the `sessions` table, so every other logged-in browser keeps refreshing after a password change (issue #79). Status codes come from `http/error-handler.ts`: `INVALID_INPUT` 400, `INVALID_CURRENT_PASSWORD` 401, `USER_NOT_FOUND` 404, `DUPLICATE_USERNAME` 409.
+
+### Deleting an account
+
+```mermaid
+sequenceDiagram
+  actor C as Caller
+  participant R as users/user-routes.ts
+  participant REPO as persistence/user-repository.ts
+  participant DB as user_db
+  C->>R: DELETE /api/users/:id (Bearer token)
+  R->>R: router.param id: not a UUID, 400 INVALID_INPUT
+  R->>R: requireSelfOrAdmin: role ADMIN, or token sub equals :id lower-cased
+  alt STUDENT deleting someone else
+    R-->>C: 403 FORBIDDEN, You can only delete your own account
+  else allowed
+    R->>REPO: deleteById(:id)
+    REPO->>DB: BEGIN (ReadCommitted), SELECT pg_advisory_xact_lock(3219, 1)
+    REPO->>DB: SELECT users WHERE id
+    alt no row
+      REPO-->>C: 404 USER_NOT_FOUND
+    else target is an ADMIN and COUNT(role = ADMIN) is 1 or less
+      REPO-->>C: 409 LAST_ADMIN_REQUIRED
+    else
+      REPO->>DB: DELETE users WHERE id, sessions removed by ON DELETE CASCADE, COMMIT
+      alt the caller deleted their own account
+        R-->>C: 204, Set-Cookie clears refresh_token
+      else an admin deleted another user
+        R-->>C: 204
+      end
+    end
+  end
+  note over C,DB: the deleted user's access token still verifies until exp (up to 15 min), then GET /me answers 404 and refresh 401 INVALID_SESSION
+```
+
+`requireSelfOrAdmin` is a middleware local to `user-routes.ts`: an `ADMIN` may delete anyone, a `STUDENT` only the id in their own token. The repository runs the delete under the same advisory lock as the role and status toggles (see the last-admin guard above), and `assertAdminRemains` counts every `ADMIN` row, enabled or not (gap #109), so the last admin cannot delete themselves either. The `sessions` relation is declared `onDelete: Cascade` in `schema.prisma`, which is what revokes the user's refresh tokens; the route only clears the cookie of the browser that made the request. There is no outbox row for a deletion: the other services keep their copies of the user id as a logical reference.
+
+### Account states
+
+```mermaid
+stateDiagram-v2
+  [*] --> StudentEnabled : POST /api/auth/register, or the seed (alice, bob)
+  [*] --> AdminEnabled : the seed (admin)
+  StudentEnabled --> AdminEnabled : PATCH /:id/toggle-role by another ADMIN
+  AdminEnabled --> StudentEnabled : toggle-role, refused with 409 when it is the only ADMIN row, 403 SELF_ACTION_FORBIDDEN on own id
+  StudentEnabled --> StudentDisabled : PATCH /:id/toggle-status
+  StudentDisabled --> StudentEnabled : toggle-status
+  AdminEnabled --> AdminDisabled : toggle-status, refused with 409 when no other enabled ADMIN exists
+  AdminDisabled --> AdminEnabled : toggle-status
+  StudentDisabled --> AdminDisabled : toggle-role
+  AdminDisabled --> StudentDisabled : toggle-role, same last-admin count as above
+  StudentEnabled --> Deleted : DELETE /:id by the owner or an ADMIN
+  StudentDisabled --> Deleted : DELETE /:id
+  AdminEnabled --> Deleted : DELETE /:id, refused with 409 when it is the only ADMIN row
+  AdminDisabled --> Deleted : DELETE /:id, same rule
+  Deleted --> [*]
+  note right of StudentDisabled
+    login 403 ACCOUNT_DISABLED (after the password check),
+    refresh 401 INVALID_SESSION, the session row is kept.
+    An access token already issued works until exp.
+    The seed never changes status.
+  end note
+```
+
+A user row has two independent flags, `role` (`STUDENT` or `ADMIN`) and `status` (`true` = enabled), each flipped by its own admin-only `PATCH` in `user-routes.ts`. Both toggles and the delete run through `withAdminMembershipLock` in `user-repository.ts`, so the counts in the guards are taken under the lock. Disabling does not delete sessions: `rotateSession` in `auth-repository.ts` returns `null` when `user.status` is false, which makes refresh fail with 401, and login refuses the account with 403 once the password has been verified. The seed updates `username`, `role` and `password_hash` of its three accounts on every boot but never `status`, so a disabled `admin@nus.edu.sg` stays disabled after a restart.
+
+### Issuing and verifying a token
+
+```mermaid
+sequenceDiagram
+  actor U as Browser
+  participant US as user-service (auth/tokens.ts)
+  participant SS as supplier-service (packages/auth)
+  U->>US: POST /api/auth/login or /refresh
+  US->>US: claims sub = user id, sid = session id, role, username (when known), iat = now, exp = iat + 900, iss, aud
+  US->>US: header { alg EdDSA, typ JWT }, base64url(header).base64url(claims), Ed25519 sign with the private key
+  US-->>U: accessToken (three base64url parts)
+  U->>SS: POST /api/suppliers, Authorization: Bearer token
+  SS->>SS: authMiddleware: regex Bearer token, none: 401 MISSING_TOKEN
+  SS->>SS: verifyAccessToken with the public key
+  alt not 3 non-empty parts, header not EdDSA JWT, bad signature, claim shape wrong, iss or aud differ, iat more than 60 s in the future
+    SS-->>U: 401 INVALID_TOKEN
+  else exp at or before now
+    SS-->>U: 401 TOKEN_EXPIRED
+  else valid
+    SS->>SS: res.locals.auth = { userId, sessionId, role, username? }
+    SS->>SS: requireAdmin: role is not ADMIN, 403 ADMIN_REQUIRED
+    SS-->>U: 201
+  end
+```
+
+`createTokenManager` in `auth/tokens.ts` reads `JWT_PRIVATE_KEY` as a 64-character Base64URL DER (PKCS8) Ed25519 key and refuses anything else at start-up; `readPublicKey` in `packages/auth` does the same for the 59-character SPKI public key, in every service including this one (the `/api/users` router verifies tokens with the public key too). Verification never contacts the User Service: signature, claim shape (`sub`, `sid`, `role` in `STUDENT` or `ADMIN`, optional `username` of 1 to 50 characters, integer `iat` and `exp`, string `iss` and `aud`), issuer, audience and expiry are all checked offline, and a token stays valid for its full 900 s (`JWT_ACCESS_TOKEN_TTL`, default `15m`) no matter what happens to the session or the account in between. `requireAdmin` is the only role check in the package; the per-route ownership rules live in each service.
+
+### Start-up, seed and shutdown
+
+```mermaid
+flowchart TD
+  CMD["container CMD: prisma migrate deploy, then node dist/database/seed.js, then exec node dist/index.js<br/>(a migration or seed failure stops the container before the service starts)"] --> SEED
+  subgraph SEED["seed.ts, every boot"]
+    S1["scrypt hash of Password123!"] --> S2["for alice@u.nus.edu, bob@u.nus.edu (STUDENT), admin@nus.edu.sg (ADMIN):<br/>SELECT id WHERE LOWER(email)"]
+    S2 --> S3{"row exists?"}
+    S3 -- yes --> S4["UPDATE username, role, password_hash (status untouched)"]
+    S3 -- no --> S5["INSERT the account"]
+  end
+  SEED --> CFG["config.ts: JWT_PRIVATE_KEY and JWT_PUBLIC_KEY required,<br/>PORT 1 to 65535, TTLs parsed as Ns, Nm, Nh, Nd"]
+  CFG --> WIRE["index.ts: Prisma client (connects lazily on the first query),<br/>RabbitMQ publisher (connects lazily on the first publish, 5 s timeout),<br/>createTokenManager validates the private key,<br/>authMiddleware validates the public key"]
+  WIRE --> RELAY["outboxRelay.start(): one pass now, then every 2 s (timer unref'd)"]
+  RELAY --> LISTEN["app.listen(PORT 8001)"]
+  LISTEN --> HC["Compose healthcheck: GET /ready every 5 s, 10 retries, start period 10 s"]
+  HC --> READY{"/ready: probe query over users LEFT JOIN sessions LIMIT 0"}
+  READY -- ok --> UP["200 READY, dependents (credit-service) may start"]
+  READY -- fails --> DOWN["503 NOT_READY, /health still answers UP"]
+  SIG["SIGINT or SIGTERM (once)"] --> ST1["outboxRelay.stop(): clear the timer, await the pass in flight"]
+  ST1 --> ST2["publisher.close(): channel, then connection"]
+  ST2 --> ST3["database.close(): prisma.$disconnect()"]
+  ST3 --> ST4["server.close(): stop accepting, open requests finish"]
+```
+
+Anything that throws while `config.ts` or `index.ts` evaluates (a missing or malformed key, a bad `PORT` or TTL) ends the process before `listen`, so a broken configuration shows up as a container that never becomes healthy rather than a service that answers 500. Neither the database nor the broker is contacted at start-up: Prisma opens its pool on the first query (the relay's first pass, a few milliseconds in), and `messaging/publisher.ts` dials RabbitMQ only when the relay has a `PENDING` row to publish. The shutdown handler in `index.ts` runs the four steps in order with no overall timeout; `init: true` in `docker-compose.yml` is what delivers the SIGTERM to `node` as PID 1.
 
 ## Run
 
