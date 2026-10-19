@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added a "How it works" section: component, event-to-notification, WebSocket session and socket-state diagrams (Mermaid) with descriptions, drawn from services/notification-service on main @ 6327aac. No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Wrote this wiki page from services/notification-service (config.ts, index.ts, notifications/routes.ts, store.ts, events.ts, ws/hub.ts, messaging/rabbitmq.ts, schema.prisma, migration, tests), packages/common-dtos, docker-compose.yml, gateway/nginx.conf and scripts/uat/uat-notifications.mjs on main @ 7f2d972. Facts as built; notification text quoted from events.ts; no rationale or design content.
 Author review: <to be completed by Reallyeasy1>
@@ -8,6 +12,110 @@ Author review: <to be completed by Reallyeasy1>
 # Notification Service
 
 Port **8005**, database **`notification_db`**, entry `services/notification-service/src/index.ts`. Consumes order events from RabbitMQ, stores a notification for the requester when a courier accepts, picks up or delivers their errand, pushes it over an authenticated WebSocket, and serves the history over REST. Built in PR #111; courier name in the acceptance text in PR #121.
+
+## How it works
+
+Diagrams drawn from the code on main @ 6327aac (service code unchanged since 7f2d972).
+
+### Components
+
+```mermaid
+flowchart LR
+  MQ{{"campus.events"}} -->|"the seven order.* keys"| Q["notification-service.events"]
+  Q --> CONS["messaging/rabbitmq.ts<br/>prefetch 1, manual ack"]
+  CONS --> EV["notifications/events.ts<br/>parseOrderEvent, toNotification"]
+  EV --> DEL["createDeliver<br/>store first, then push"]
+  DEL --> ST["notifications/store.ts"]
+  ST --> DB[("notification_db<br/>notifications")]
+  DEL --> HUB["ws/hub.ts<br/>open sockets filed by userId"]
+  HUB --> WS["WebSocket clients<br/>(student app bell and Alerts)"]
+  APP["student app"] -->|"GET /api/notifications<br/>PATCH /:id/read, POST /read-all<br/>(Bearer token)"| R["notifications/routes.ts"]
+  R --> ST
+  APP -->|"ws://host/ws/ (gateway)<br/>forwarded to the service root"| HUB
+  CONS -->|"transient failure"| RQ["notification-service.events.retry<br/>2 s delay, 30 retries"] --> Q
+  CONS -->|"invalid event or retry limit"| DLQ["notification-service.events.dlq<br/>via notification-service.events.dlx"]
+```
+
+REST and WebSocket share one HTTP server (`index.ts` attaches a `WebSocketServer` to the Express server). The consumer is the only writer of `notifications`; the REST routes only read and mark rows read, scoped to the token's user.
+
+### From an order event to a notification
+
+```mermaid
+flowchart TD
+  E["order.* message from the queue"] --> P{"parseOrderEvent"}
+  P -- "not a JSON object, eventType differs from the routing key,<br/>bad UUID or timestamp, orderCode longer than 32,<br/>courierUsername empty or longer than 50" --> DL["InvalidNotificationEvent:<br/>permanent, dead-letter at once"]
+  P -- valid --> M{"toNotification"}
+  M -- "order.created, order.completed,<br/>order.cancelled, order.expired" --> ACK["null: ack, no row, no push"]
+  M -- "order.accepted" --> A["ORDER_ACCEPTED<br/>title: Your errand ORD-... was accepted<br/>body: courier name + accepted your errand and will pick the items up next.<br/>without courierUsername: A courier has been assigned to your errand."]
+  M -- "order.in_transit" --> B["ORDER_PICKED_UP<br/>Your errand ORD-... was picked up<br/>Your courier has the items and is on the way."]
+  M -- "order.delivered" --> C["ORDER_DELIVERED<br/>Your errand ORD-... was delivered<br/>Review the delivery and confirm it."]
+  A --> I
+  B --> I
+  C --> I["INSERT notifications (user_id = requesterId, event_id, kind, title, body,<br/>created_at = event timestamp)<br/>ON CONFLICT (event_id) DO NOTHING RETURNING ..."]
+  I --> N{"a row came back?"}
+  N -- "no: this eventId was stored before (redelivery)" --> ACK2["ack, nothing pushed"]
+  N -- yes --> PUSH["hub.push(requesterId, NotificationDTO)<br/>to every open socket of that user"]
+  PUSH --> ACK3["ack"]
+```
+
+The unique index on `event_id` is the idempotency mechanism: the insert either returns the new row or nothing, and only a returned row is pushed. Because the row is written before the push, a crash between the two loses nothing: the client finds the notification in its next REST fetch. Any error other than validation (database down, for example) is transient and retried 30 times, 2 s apart.
+
+### WebSocket session
+
+```mermaid
+sequenceDiagram
+  participant B as Browser (student app)
+  participant GW as gateway /ws/
+  participant H as ws/hub.ts
+  participant REST as notifications/routes.ts
+  participant DB as notification_db
+  B->>GW: WebSocket upgrade
+  GW->>H: connection on the service root path
+  note over H: 5 s auth timer starts, later frames on this socket are ignored
+  B->>H: { "type": "AUTH", "token": "<access token>" }
+  H->>H: verifyAccessToken (public key, issuer, audience, expiry)
+  alt no frame within 5 s, not an AUTH frame, or the token fails
+    H-->>B: close 4401
+  else valid token
+    H->>DB: count unread rows of the user
+    alt the count query fails
+      H-->>B: close 1011
+    else
+      H-->>B: { "type": "AUTH_OK", "unreadCount": n }
+      note over H: socket filed under userId, expiry timer set to the token's exp
+      B->>REST: GET /api/notifications?limit=50 (history over REST)
+      REST-->>B: items, unreadCount
+      loop each new notification for this user
+        H-->>B: { "type": "NOTIFICATION", "data": NotificationDTO }
+      end
+      loop every 30 s
+        H->>B: ping
+        B-->>H: pong (a socket that missed the previous ping is terminated)
+      end
+      H-->>B: close 4401 when the token's exp is reached
+      B->>B: refresh the access token, reconnect with backoff 1 s, 2 s, 4 s ... 30 s
+    end
+  end
+```
+
+A socket is registered for pushes only after `AUTH_OK` is sent, which keeps `AUTH_OK` the first frame the client ever sees; a notification stored between the count and the registration is picked up by the history fetch the client makes right after `AUTH_OK`. Closing at the token's `exp` (about every 15 minutes) means the hub never pushes to a socket whose token has lapsed; the student app treats 4401 after a successful `AUTH_OK` as "refresh and reconnect now".
+
+### Socket states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Connected : upgrade accepted
+  Connected --> Authenticated : AUTH frame with a valid token, AUTH_OK sent
+  Connected --> Closed4401 : 5 s elapsed, a non-AUTH frame, or a bad token
+  Connected --> Closed1011 : unread count query failed
+  Authenticated --> Closed4401 : token exp reached
+  Authenticated --> Terminated : no pong to the previous ping (every 30 s)
+  Authenticated --> Closed1001 : service shutting down
+  Closed4401 --> [*]
+  Closed1011 --> [*]
+  Closed1001 --> [*]
+  Terminated --> [*]
+```
 
 ## Run
 

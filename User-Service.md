@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added a "How it works" section: component, registration, login/refresh/logout, session-lifecycle and last-admin-guard diagrams (Mermaid) with descriptions, drawn from services/user-service on main @ 6327aac. No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Verified every route, config key and behaviour against services/user-service on main @ 7f2d972 and updated what changed since 2026-09-30: RabbitMQ config, transactional outbox and the user.registered event, the optional username claim, last-admin guard (409 LAST_ADMIN_REQUIRED), disabled accounts refused at login and refresh, 400 for non-UUID ids, the outbox_events table, 4xx error shape without errorId, unit and integration tests. Replaced links to the deleted docs/services/, services/user-service/docs/ and docs/api/ files.
 Author review: <to be completed by ngkhengyang>
@@ -14,6 +18,130 @@ Author review: <to be completed by ngkhengyang>
 Port **8001**, database **`user_db`**, entry `services/user-service/src/index.ts`. Owns registration, login sessions, refresh-token rotation, logout, the authenticated user's profile and password, account deletion, the ADMIN-only user list, status toggle and role toggle, and publishes `user.registered`.
 
 Sources of truth: the code (`src/auth/auth-routes.ts`, `src/users/user-routes.ts`), [`docs/security.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/security.md), [`packages/auth/README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/auth/README.md), DTOs in [`packages/common-dtos/src/index.ts`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/common-dtos/src/index.ts). The former `docs/services/user-service.md`, `services/user-service/docs/api-reference.md` and `docs/api/user-service.yaml` were removed by #113 / #117.
+
+## How it works
+
+Diagrams drawn from the code on main @ 6327aac (service code unchanged since 7f2d972).
+
+### Components
+
+```mermaid
+flowchart LR
+  C["Clients<br/>student app, admin portal"] --> APP["app.ts (Express, CORS, cookies)"]
+  APP --> AR["auth/auth-routes.ts<br/>/api/auth/register, login, refresh, logout"]
+  APP --> UR["users/user-routes.ts<br/>/api/users/* behind authMiddleware,<br/>requireAdmin on the admin routes"]
+  AR --> AM["auth/auth-module.ts<br/>register, login, refresh, logout"]
+  AM --> PW["auth/password.ts<br/>scrypt N=16384 r=8 p=1, 16-byte salt"]
+  AM --> TK["auth/tokens.ts<br/>Ed25519 access token (15 min),<br/>32-byte refresh token, SHA-256 stored"]
+  UR --> UM["users/user-module.ts<br/>profile, password, list, toggles, delete"]
+  AM --> AREPO["persistence/auth-repository.ts<br/>users, sessions, outbox_events"]
+  UM --> UREPO["persistence/user-repository.ts<br/>advisory lock (3219, 1) for admin changes"]
+  AREPO --> DB[("user_db")]
+  UREPO --> DB
+  RELAY["messaging/outbox.ts<br/>poll every 2 s, batch 20, and on trigger"] --> AREPO
+  RELAY --> PUB["messaging/publisher.ts<br/>persistent, mandatory, confirms"]
+  PUB --> MQ{{"campus.events<br/>user.registered"}}
+  AM -. "trigger() after register" .-> RELAY
+```
+
+Only this service holds the Ed25519 private key; every other service verifies access tokens with the public key through `@campus-errand/auth`. The user-facing routes are split in two modules: `auth-module.ts` owns accounts and sessions, `user-module.ts` owns profiles and administration.
+
+### Registration and the welcome grant
+
+```mermaid
+sequenceDiagram
+  actor U as Browser
+  participant US as user-service
+  participant DB as user_db
+  participant MQ as campus.events
+  participant CS as credit-service
+  U->>US: POST /api/auth/register {username, email, password}
+  US->>US: validate (1-50, valid email up to 320, 8-24), scrypt hash
+  US->>DB: BEGIN, INSERT users, INSERT outbox_events (id = eventId, user.registered, PENDING), COMMIT
+  alt the case-insensitive unique index rejects the row
+    US-->>U: 409 DUPLICATE_EMAIL or DUPLICATE_USERNAME
+  else created
+    US-->>U: 201 { user } (no session: the client logs in next)
+    US-)US: outboxRelay.trigger()
+    US->>MQ: publish user.registered {userId, email, initialGrant 100}, wait for the confirm
+    US->>DB: UPDATE outbox_events SET status = DELIVERED
+    MQ->>CS: credit-service.events
+    CS->>CS: wallet with 100 available, credit_grants row, WELCOME_GRANT ledger entry
+  end
+```
+
+The user row and its event are one transaction, so a registration can never be lost by the broker being down: the row waits as `PENDING` and the relay publishes it when the broker returns. Seeded accounts are written straight into the table by the seed and get no event; the Credit Service seed creates their wallets instead.
+
+### Login, refresh and logout
+
+```mermaid
+sequenceDiagram
+  actor U as Browser
+  participant US as user-service
+  participant DB as user_db
+  U->>US: POST /api/auth/login {email, password, keepLoggedIn?}
+  US->>DB: DELETE idle-expired sessions
+  US->>DB: SELECT user WHERE LOWER(email)
+  US->>US: scrypt verify (against a dummy hash when the email is unknown, so timing does not leak)
+  alt wrong email or password
+    US-->>U: 401 INVALID_CREDENTIALS
+  else status = false (checked after the password)
+    US-->>U: 403 ACCOUNT_DISABLED
+  else ok
+    US->>DB: INSERT sessions (refresh_token_hash, persistent, idle_expires_at = now + 1 d, or + 30 d with keepLoggedIn)
+    US-->>U: 200 accessToken (sub, sid, role, username, 15 min) + Set-Cookie refresh_token (HttpOnly, SameSite=Lax, Path=/api/auth)
+  end
+  U->>US: POST /api/auth/refresh (cookie)
+  US->>DB: one transaction: find the session by hash, check idle expiry and user.status, store the new hash, push idle_expires_at forward
+  alt unknown, already rotated, idle-expired, or the account is disabled
+    US-->>U: 401 INVALID_SESSION (the live session is untouched)
+  else rotated
+    US-->>U: 200 new accessToken with the current role and username + rotated cookie
+  end
+  U->>US: POST /api/auth/logout (cookie)
+  US->>DB: DELETE the session by hash
+  US-->>U: 204, cookie cleared
+```
+
+### Session lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> Active : login
+  Active --> Active : refresh, token rotated, idle expiry pushed forward
+  Active --> Revoked : logout, or the account is deleted (cascade)
+  Active --> Expired : idle_expires_at passed (1 day, or 30 days with keepLoggedIn)
+  Expired --> Removed : deleted at the next login or refresh of anyone
+  Revoked --> [*]
+  Removed --> [*]
+  note right of Active
+    A replayed, already-rotated refresh token
+    gets 401 and does not revoke the session.
+    A disabled account cannot refresh.
+    Access tokens already issued stay valid
+    until exp (15 min), even after logout.
+  end note
+```
+
+### Last-admin guard
+
+```mermaid
+flowchart TD
+  A["PATCH /:id/toggle-role, PATCH /:id/toggle-status, DELETE /api/users/:id"] --> L["BEGIN (ReadCommitted);<br/>SELECT pg_advisory_xact_lock(3219, 1)"]
+  L --> F{"target user exists?"}
+  F -- no --> NF["404 USER_NOT_FOUND"]
+  F -- yes --> W{"which operation, which target?"}
+  W -- "toggle-status on an enabled ADMIN" --> C1{"another enabled ADMIN exists?"}
+  C1 -- no --> E1["409 LAST_ADMIN_REQUIRED<br/>The last enabled admin cannot be disabled"]
+  C1 -- yes --> OK
+  W -- "toggle-status on anyone else" --> OK
+  W -- "toggle-role or DELETE on an ADMIN" --> C2{"count of role = ADMIN above 1?<br/>(disabled admins are counted: gap #109)"}
+  C2 -- no --> E2["409 LAST_ADMIN_REQUIRED"]
+  C2 -- yes --> OK
+  W -- "toggle-role or DELETE on a STUDENT" --> OK["apply the change;<br/>COMMIT releases the lock"]
+```
+
+The advisory lock serialises every admin-membership change across all instances of the service, so two concurrent demotions cannot both pass the count check. `toggle-role` additionally refuses the caller's own id at the route layer (403 `SELF_ACTION_FORBIDDEN`) before any of this runs.
 
 ## Run
 

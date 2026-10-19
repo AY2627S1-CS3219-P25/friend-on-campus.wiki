@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added a "How it works" section: component, state-machine, order-creation, single-winner accept, outbox relay and expiry sweeper diagrams (Mermaid) with descriptions, drawn from services/order-service on main @ 6327aac. No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Wrote this wiki page from services/order-service (config.ts, order.routes.ts, order.service.ts, order.repository.ts, outbox.relay.ts, event.publisher.ts, expiry.sweeper.ts, clients/, schema.prisma, migration, seed, tests), packages/common-dtos and docker-compose.yml on main @ 7f2d972. Facts as built; no rationale or design content.
 Author review: <to be completed by Reallyeasy1>
@@ -10,6 +14,166 @@ Author review: <to be completed by Reallyeasy1>
 Port **8003**, database **`order_db`**, entry `services/order-service/src/index.ts`. Owns the errand lifecycle: create with a synchronous escrow reserve, list and search, single-winner accept, pickup, deliver, requester confirmation, cancellation, expiry, and admin cancel / complete / unassign. Publishes the seven `order.*` events through a transactional outbox. Built in PR #112; admin routes in PR #116; `courierUsername` on events in PR #121.
 
 Repository specification: [`docs/errand-specification.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/errand-specification.md).
+
+## How it works
+
+Diagrams drawn from the code on main @ 6327aac (service code unchanged since 7f2d972). Solid arrows are HTTP or in-process calls; dotted arrows are triggers or broker messages.
+
+### Components
+
+```mermaid
+flowchart LR
+  C["Client<br/>student app, admin portal, curl"] -->|"Bearer access token"| GW["api-gateway<br/>/api/orders"]
+  GW --> R["order.routes.ts<br/>authenticate on every route,<br/>ensureAdminRole on /admin/*"]
+  R --> S["order.service.ts<br/>validation, event payloads"]
+  S --> SC["clients/supplier.client.ts<br/>GET /api/suppliers/:id, 4 s timeout"]
+  S --> CC["clients/credit.client.ts<br/>POST /api/credits/escrow/reserve,<br/>5 s timeout, up to 3 attempts"]
+  S --> REPO["repositories/order.repository.ts<br/>one transaction per transition"]
+  REPO --> DB[("order_db<br/>orders, outbox_events")]
+  SW["orders/expiry.sweeper.ts<br/>at start, then every 30 s"] --> REPO
+  RELAY["messaging/outbox.relay.ts<br/>every 2 s and on trigger"] --> DB
+  RELAY --> PUB["messaging/event.publisher.ts<br/>persistent, mandatory, publisher confirms"]
+  PUB --> MQ{{"campus.events<br/>routing key = eventType"}}
+  SC -.-> SS["supplier-service :8002"]
+  CC -.-> CS["credit-service :8004"]
+  S -. "trigger()" .-> RELAY
+  SW -. "trigger()" .-> RELAY
+```
+
+The HTTP layer (`order.routes.ts`) only authenticates and parses; every rule lives in `order.service.ts` (input validation, calls to the other services, building the event payload) and `order.repository.ts` (state checks and the conditional update inside one transaction). Two background workers share the repository: the outbox relay, which moves `outbox_events` rows to the broker, and the expiry sweeper. Both are also triggered directly after a write so an event normally leaves within milliseconds rather than at the next poll.
+
+### Order state machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> OPEN : POST /api/orders (requester, escrow reserved first)
+  OPEN --> ACCEPTED : /accept (any user except the requester)
+  ACCEPTED --> IN_TRANSIT : /pickup (assigned courier)
+  IN_TRANSIT --> DELIVERED : /deliver (assigned courier)
+  DELIVERED --> COMPLETED : /complete (requester) or /admin/complete
+  OPEN --> CANCELLED : /cancel (requester) or /admin/cancel
+  ACCEPTED --> CANCELLED : /cancel (requester, courier cleared) or /admin/cancel
+  IN_TRANSIT --> CANCELLED : /admin/cancel
+  DELIVERED --> CANCELLED : /admin/cancel
+  ACCEPTED --> OPEN : /admin/unassign (courier cleared, no event)
+  OPEN --> EXPIRED : expiry sweeper, expiresAt at or before now
+  COMPLETED --> [*]
+  CANCELLED --> [*]
+  EXPIRED --> [*]
+```
+
+Every arrow except admin unassign writes one `order.*` outbox row in the same transaction as the status change (`order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.cancelled`, `order.expired`). The Credit Service reacts to `order.completed` (settle), `order.cancelled` and `order.expired` (refund); the Notification Service reacts to `order.accepted`, `order.in_transit` and `order.delivered`. `DISPUTED` exists in the shared `OrderStatus` type but no route sets it.
+
+### Creating an order
+
+```mermaid
+sequenceDiagram
+  actor Req as Requester
+  participant OS as order-service
+  participant SS as supplier-service
+  participant CS as credit-service
+  participant DB as order_db
+  participant MQ as campus.events
+  Req->>OS: POST /api/orders (Bearer token)
+  OS->>OS: validate the body, requesterId from the token
+  OS->>SS: GET /api/suppliers/:id (4 s timeout)
+  alt 404 or 400, or the supplier is inactive
+    OS-->>Req: 400
+  else unreachable or 5xx
+    OS-->>Req: 503
+  else found and active
+    SS-->>OS: name, campusZone
+  end
+  OS->>OS: new orderId, orderCode ORD-xxxxxxxx, expiresAt = now + durationMinutes
+  OS->>CS: POST /api/credits/escrow/reserve {orderId, requesterId, amount}
+  note over OS,CS: 5 s timeout, a 5xx or network error is retried twice (200 ms, 400 ms), a 4xx is not
+  alt reserve refused or still failing
+    CS-->>OS: error text (for example insufficient credits)
+    OS-->>Req: 400 with the Credit Service's message, nothing was written
+  else reserved
+    CS-->>OS: 200 wallet
+    OS->>DB: BEGIN, INSERT orders (OPEN, version 1), INSERT outbox_events order.created, COMMIT
+    alt the insert fails
+      OS->>DB: INSERT outbox_events order.cancelled (compensating refund, up to 5 attempts)
+      OS-->>Req: 500
+    else committed
+      OS-->>Req: 201 OrderDTO
+    end
+    OS-)DB: relay trigger: read PENDING rows
+    OS-)MQ: publish order.created, wait for the confirm, mark the row DELIVERED
+  end
+```
+
+The reserve happens before the order exists, so a requester can never hold an `OPEN` order without credits in escrow. The price of that ordering is the compensating path: if the local insert fails after the hold succeeded, the service writes an `order.cancelled` outbox row itself (with `orderId`, `requesterId` and `rewardCredits`, no `orderCode`) so that the Credit Service refunds the hold through the normal event path.
+
+### Accepting: exactly one winner
+
+```mermaid
+sequenceDiagram
+  actor A as Courier A
+  actor B as Courier B
+  participant OS as order-service
+  participant DB as order_db
+  par A's request
+    A->>OS: POST /api/orders/:id/accept
+    OS->>DB: BEGIN, SELECT the order (OPEN, version 1)
+    OS->>OS: not the requester, status OPEN, expiresAt in the future
+    OS->>DB: UPDATE orders SET status = ACCEPTED, courier_id = A, accepted_at = now, version = 2<br/>WHERE id = :id AND status = OPEN AND version = 1
+    DB-->>OS: 1 row
+    OS->>DB: INSERT outbox_events order.accepted, COMMIT
+    OS-->>A: 200 ACCEPTED
+  and B's request
+    B->>OS: POST /api/orders/:id/accept
+    OS->>DB: BEGIN, SELECT the order
+    OS->>DB: UPDATE ... WHERE status = OPEN AND version = 1
+    DB-->>OS: 0 rows
+    OS-->>B: 409 claimed by another courier concurrently
+  end
+```
+
+The `WHERE status = 'OPEN' AND version = <version read>` clause is the whole locking strategy: PostgreSQL lets only one of two concurrent updates match the row, the other sees zero rows and the transaction is rolled back with a 409. If B's read already sees `ACCEPTED` it fails earlier with 409 "already been claimed". Pickup, deliver, complete and cancel use the same clause with the expected status and, where relevant, `courier_id` or `requester_id`; the admin routes add the optional `expectedVersion` from the portal.
+
+### Outbox relay
+
+```mermaid
+flowchart TD
+  T["tick every OUTBOX_RELAY_INTERVAL_MS (2 s),<br/>or trigger() after a write"] --> P{"already processing?"}
+  P -- yes --> M["remember the trigger;<br/>run again when the current pass ends"]
+  P -- no --> Q["SELECT outbox_events WHERE status = PENDING<br/>ORDER BY created_at LIMIT 20"]
+  Q --> E{"rows?"}
+  E -- none --> END([pass ends])
+  E -- some --> J{"payload parses as JSON?"}
+  J -- no --> F["status = FAILED"] --> N
+  J -- yes --> PUB["publish to campus.events, key = eventType,<br/>persistent, mandatory, messageId = eventId;<br/>wait for the publisher confirm (10 s)"]
+  PUB --> OK{"confirmed?"}
+  OK -- yes --> D["status = DELIVERED"] --> N{"more rows in this batch?"}
+  OK -- no --> R["retry_count + 1, row stays PENDING;<br/>the batch stops here"] --> END
+  N -- yes --> J
+  N -- "no, the batch was full" --> Q
+  N -- "no, the batch was short" --> END
+```
+
+Rows are published oldest first and the pass stops at the first broker failure, so events of one order never overtake each other. A row is never dropped for broker trouble: it stays `PENDING` with a growing `retry_count` (a warning every ten failures) until the broker is back. Only an unparseable payload becomes `FAILED`.
+
+### Expiry sweeper
+
+```mermaid
+flowchart TD
+  S["at start, then every EXPIRY_SWEEPER_INTERVAL_MS (30 s, minimum 5 s)"] --> B{"a sweep is still running?"}
+  B -- yes --> X([skip this tick])
+  B -- no --> F["SELECT up to 50 orders WHERE status = OPEN AND expires_at at or before now"]
+  F --> L["for each candidate, in its own transaction"]
+  L --> U["UPDATE orders SET status = EXPIRED, version + 1<br/>WHERE id = :id AND status = OPEN"]
+  U --> C{"1 row?"}
+  C -- "yes" --> O["INSERT outbox_events order.expired<br/>(orderId, orderCode, requesterId, rewardCredits)"]
+  C -- "no: accepted or cancelled in between" --> L
+  O --> L
+  L --> T{"expired at least one?"}
+  T -- yes --> R["outboxRelay.trigger()"]
+  T -- no --> X
+```
+
+The sweeper is the only transition that does not use the `version` column: `status = 'OPEN'` alone is enough, because the only competing writers (accept, cancel, admin cancel) all change the status. A failing sweep is logged and retried at the next tick. Before the sweeper runs, an overdue `OPEN` order is already hidden from `GET /api/orders` and refused by accept with 409.
 
 ## Run
 

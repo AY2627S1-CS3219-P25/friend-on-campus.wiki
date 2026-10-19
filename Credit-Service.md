@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
+Scope: Added a "How it works" section: component, escrow state, credit-movement, event-consumption and failure-handling diagrams (Mermaid) with descriptions, drawn from services/credit-service on main @ 6327aac. No design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Wrote this wiki page from services/credit-service (config.ts, credits/routes.ts, service.ts, store.ts, events.ts, consumer.ts, messaging/rabbitmq.ts, schema.prisma, migration, seed, tests), packages/common-dtos, docker-compose.yml and docker/rabbitmq/definitions.json on main @ 7f2d972. Facts as built; no rationale or design content.
 Author review: <to be completed by huangjiaxi1111>
@@ -10,6 +14,134 @@ Author review: <to be completed by huangjiaxi1111>
 Port **8004**, database **`credit_db`**, entry `services/credit-service/src/index.ts`. Owns wallets (available, escrow, total earned), the ledger, the welcome grant and the escrow of every order: reserve over HTTP when an order is created, settle to the courier on `order.completed`, refund on `order.cancelled` / `order.expired`. Built in PR #91.
 
 Repository specification: [`docs/errand-specification.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/errand-specification.md) (credit economy and escrow model).
+
+## How it works
+
+Diagrams drawn from the code on main @ 6327aac (service code unchanged since 7f2d972).
+
+### Components
+
+```mermaid
+flowchart LR
+  OS["order-service"] -->|"POST /api/credits/escrow/reserve<br/>(no token, issue #42)"| R["credits/routes.ts"]
+  APP["student app"] -->|"GET /wallet, GET /ledger<br/>(Bearer token)"| R
+  R --> SVC["credits/service.ts<br/>reserve, settle, refund, initializeWallet"]
+  MQ{{"campus.events"}} -->|"user.registered, order.completed,<br/>order.cancelled, order.expired"| Q["credit-service.events"]
+  Q --> CONS["messaging/rabbitmq.ts<br/>prefetch 1, manual ack"]
+  CONS --> EV["credits/events.ts<br/>parse, validate, SHA-256 fingerprint"]
+  EV --> SVC
+  SVC --> STORE["credits/store.ts<br/>Serializable transaction,<br/>retried on P2034 / P2002"]
+  STORE --> DB[("credit_db")]
+  CONS -->|"transient failure"| RQ["credit-service.events.retry<br/>1 s delay, 5 retries"] --> Q
+  CONS -->|"permanent failure or retry limit"| DLQ["credit-service.events.dlq<br/>via campus.events.dlx"]
+```
+
+Two entry points reach the same service functions: the HTTP router (wallet and ledger reads with a token, the escrow reserve without one) and the RabbitMQ consumer (the four bound events). Everything that changes a balance goes through `store.transaction`, a `Serializable` Prisma transaction; the service publishes nothing to the broker.
+
+### Escrow states
+
+```mermaid
+stateDiagram-v2
+  [*] --> RESERVED : HTTP reserve at order creation
+  RESERVED --> SETTLED : order.completed
+  RESERVED --> REFUNDED : order.cancelled or order.expired
+  SETTLED --> [*]
+  REFUNDED --> [*]
+  note right of RESERVED
+    requester available minus amount,
+    escrow plus amount; ledger ESCROW_HOLD.
+    An identical reserve replay returns the
+    wallet unchanged, even after settle or refund.
+  end note
+  note right of SETTLED
+    requester escrow minus amount; courier
+    available plus amount, total earned plus
+    amount; ledger ESCROW_RELEASE.
+    Same event again: no change.
+    Refund after settle: conflict, dead-letter.
+  end note
+  note left of REFUNDED
+    requester escrow minus amount,
+    available plus amount; ledger ESCROW_REFUND.
+    Same event again: no change.
+    Settle after refund: conflict, dead-letter.
+  end note
+```
+
+One `credit_escrows` row per `orderId` holds the state. The transition is itself a conditional update (`WHERE order_id = :id AND state = 'RESERVED'`), and the database CHECK constraint `(state = 'SETTLED') = (courier_id IS NOT NULL)` makes a settlement without a courier impossible.
+
+### Where the credits move
+
+```mermaid
+flowchart LR
+  G(["user.registered<br/>welcome grant, 100 credits"]) --> AV
+  subgraph RW["Requester wallet"]
+    AV["available_credits"]
+    ES["escrow_credits"]
+  end
+  subgraph CW["Courier wallet"]
+    CAV["available_credits"]
+    CE["total_earned_credits"]
+  end
+  AV -->|"reserve: amount"| ES
+  ES -->|"settle on order.completed: amount"| CAV
+  ES -.->|"settle also adds amount"| CE
+  ES -->|"refund on order.cancelled / order.expired: amount"| AV
+```
+
+Every move is a conditional `updateMany` with a floor (`available_credits >= amount` for a reserve, `escrow_credits >= amount` for settle and refund), so a wallet cannot go negative even under concurrent requests; the table also carries `CHECK (available_credits >= 0)` and `CHECK (escrow_credits >= 0)`. A wallet that does not exist yet (a user whose `user.registered` event has not arrived) is created on the spot with the 100-credit grant and a `credit_grants` marker, so a reserve or a settlement never fails for a missing wallet.
+
+### Consuming an event
+
+```mermaid
+sequenceDiagram
+  participant MQ as credit-service.events
+  participant C as consumer (messaging/rabbitmq.ts)
+  participant E as credits/events.ts
+  participant S as credits/service.ts
+  participant DB as credit_db
+  MQ->>C: order.completed (prefetch 1)
+  C->>E: parseCreditEvent: JSON object, eventType = routing key, UUIDs, ISO-8601 UTC timestamp, integer amounts
+  E->>E: fingerprint = SHA-256 of the validated event
+  E->>S: applyEvent(identity, settle command)
+  S->>DB: BEGIN (Serializable, maxWait 5 s, timeout 10 s)
+  S->>DB: SELECT processed_credit_events WHERE event_id
+  alt already processed with the same fingerprint
+    S-->>C: return without writing (redelivery)
+  else same eventId, different content
+    S-->>C: CreditConflict (permanent)
+  else first time
+    S->>DB: INSERT processed_credit_events (event_id, event_type, fingerprint)
+    S->>DB: UPDATE credit_escrows RESERVED to SETTLED, courier_id
+    S->>DB: UPDATE credit_wallets (requester escrow, courier available and earned)
+    S->>DB: INSERT credit_transactions ESCROW_RELEASE
+    S->>DB: COMMIT
+    note over S,DB: P2034 (serialization failure) or P2002 (unique violation): the whole transaction is rerun, up to 9 retries, 5 ms x attempt
+  end
+  C->>MQ: ack
+```
+
+The dedupe row is written in the same transaction as the balance change, so "processed" and "applied" can never disagree. Two copies of the same event racing each other end in a `P2002` on `processed_credit_events`; the loser reruns, finds the row, and returns without writing.
+
+### What happens when a handler fails
+
+```mermaid
+flowchart TD
+  H["handler throws"] --> K{"classifyCreditFailure"}
+  K -- "InvalidCreditEvent or CreditConflict,<br/>Prisma P2000, P2003, P2004, P2005,<br/>P2006, P2007, P2011, P2020" --> PERM["permanent"]
+  K -- "anything else" --> TR["transient"]
+  TR --> LIM{"retry count below 5?"}
+  LIM -- yes --> RQ["publish to credit-service.events.retry<br/>headers: retry count + 1,<br/>not-before = now + 1 s"]
+  LIM -- no --> DLX
+  PERM --> DLX["publish to campus.events.dlx<br/>routed to credit-service.events.dlq"]
+  RQ --> W["retry worker waits until not-before"]
+  W --> MAIN["republish through the default exchange<br/>to credit-service.events only"]
+  MAIN --> ACK2["ack the retry copy"]
+  DLX --> ACK["ack the original<br/>(only after the forward is confirmed)"]
+  RQ --> ACK
+```
+
+The retry queue is a plain durable queue with its own consumer that sleeps until the `not-before` header, then forwards the message with publisher confirms. The original is acknowledged only after the forward is confirmed, so a crash in between leaves the message in the main queue to be redelivered rather than lost. A broker or channel error anywhere makes the process exit with code 1 and Compose restarts it.
 
 ## Run
 
