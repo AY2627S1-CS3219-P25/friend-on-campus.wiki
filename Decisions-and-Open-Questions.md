@@ -53,7 +53,7 @@ The same records and the D2 answers are on [[D2 Design Decisions]].
 
 | Row | Disagreement | Status on main @ 3fd1921 |
 |---|---|---|
-| 3 | `ACCEPTED → EXPIRED` allowed by Order N3.2 vs F3.5.3; `DISPUTED` undefined; no `DELIVERED` state | `DELIVERED` and `PICKED_UP` added (#112, #153). The sweeper expires only `OPEN` errands. `DISPUTED` is in `OrderStatus` with no transition into it. No team resolution recorded. |
+| 3 | `ACCEPTED → EXPIRED` allowed by Order N3.2 vs F3.5.3; `DISPUTED` undefined; no `DELIVERED` state | `DELIVERED` added (#112). The sweeper expires only `OPEN` errands. `DISPUTED` is in `OrderStatus` with no transition into it. No team resolution recorded. |
 | 7 | D2 / D3 appointment dates not confirmed | D2 demonstrated. D3 date still to be confirmed (#63; Sprint 3 ends 2026-10-23). |
 | 8 | Session method: D2 plan's opaque cookie and validation endpoint vs Ed25519 access tokens verified locally | code unchanged: Ed25519 access token + opaque refresh cookie; no team resolution recorded |
 | 9 | Role names `USER` / `ADMIN` (D2 plan) vs `STUDENT` / `ADMIN` (code) | code unchanged; no resolution recorded |

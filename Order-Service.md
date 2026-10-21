@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
-Scope: Synced with main @ 3fd1921 (PR #153) after consolidating docs/errand-specification.md into the Wiki: updated for the Approach B2 asynchronous reservation saga (202 PENDING -> OPEN/REJECTED via order.reservation.requested and credit.reservation.*), Debezium CDC outbox (with optional ORDER_OUTBOX_RELAY_ENABLED fallback), order-service.events quorum queue consumer, PICKED_UP status, requesterId/courierId query filters, and removed broken links to deleted docs/ files.
+Scope: Synced with main @ 3fd1921 (PR #153) after consolidating docs/errand-specification.md into the Wiki: updated for the Approach B2 asynchronous reservation saga (202 PENDING -> OPEN/REJECTED via order.reservation.requested and credit.reservation.*), Debezium CDC outbox (with optional ORDER_OUTBOX_RELAY_ENABLED fallback), order-service.events quorum queue consumer, requesterId/courierId query filters, and removed broken links to deleted docs/ files.
 Author review: <to be completed by yanhwee>
 
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
@@ -19,7 +19,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # Order Service
 
-Port **8003**, database **`order_db`**, entry `services/order-service/src/index.ts`. Owns the errand lifecycle: create with an asynchronous credit reservation saga (`PENDING → OPEN` or `REJECTED`), list and search, single-winner accept, pickup (`PICKED_UP`), deliver, requester confirmation, cancellation, expiry, and admin cancel / complete / unassign. Writes eight `order.*` events to `outbox_events` (tailed by Debezium CDC via PostgreSQL logical replication) and consumes `credit.reservation.succeeded` / `credit.reservation.failed` from the `order-service.events` quorum queue. Built in PR #112; admin routes in PR #116; `courierUsername` on events in PR #121; asynchronous reservation saga, Debezium CDC, and `PICKED_UP` / query filters in PR #147–#153.
+Port **8003**, database **`order_db`**, entry `services/order-service/src/index.ts`. Owns the errand lifecycle: create with an asynchronous credit reservation saga (`PENDING → OPEN` or `REJECTED`), list and search, single-winner accept, pickup (`IN_TRANSIT`), deliver, requester confirmation, cancellation, expiry, and admin cancel / complete / unassign. Writes eight `order.*` events to `outbox_events` (tailed by Debezium CDC via PostgreSQL logical replication) and consumes `credit.reservation.succeeded` / `credit.reservation.failed` from the `order-service.events` quorum queue. Built in PR #112; admin routes in PR #116; `courierUsername` on events in PR #121; asynchronous reservation saga, Debezium CDC, and query filters in PR #147–#153.
 
 See also: [[Architecture]], [[Credit Service]], [[Data Model]].
 
@@ -57,12 +57,12 @@ stateDiagram-v2
   PENDING --> EXPIRED : credit.reservation.succeeded (expiresAt <= now, writes order.expired)
   PENDING --> REJECTED : credit.reservation.failed (saves rejection_reason)
   OPEN --> ACCEPTED : /accept (any user except the requester)
-  ACCEPTED --> PICKED_UP : /pickup (assigned courier, writes order.in_transit)
-  PICKED_UP --> DELIVERED : /deliver (assigned courier)
+  ACCEPTED --> IN_TRANSIT : /pickup (assigned courier, writes order.in_transit)
+  IN_TRANSIT --> DELIVERED : /deliver (assigned courier)
   DELIVERED --> COMPLETED : /complete (requester) or /admin/complete
   OPEN --> CANCELLED : /cancel (requester) or /admin/cancel
   ACCEPTED --> CANCELLED : /cancel (requester, courier cleared) or /admin/cancel
-  PICKED_UP --> CANCELLED : /admin/cancel
+  IN_TRANSIT --> CANCELLED : /admin/cancel
   DELIVERED --> CANCELLED : /admin/cancel
   ACCEPTED --> OPEN : /admin/unassign (courier cleared, no event)
   OPEN --> EXPIRED : expiry sweeper, expiresAt at or before now
@@ -72,7 +72,7 @@ stateDiagram-v2
   EXPIRED --> [*]
 ```
 
-Every transition except `PENDING → REJECTED` and admin unassign writes one `order.*` outbox row in the same transaction as the status change (`order.reservation.requested`, `order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.cancelled`, `order.expired`). The Credit Service reacts to `order.reservation.requested` (reserve escrow and emit `credit.reservation.*`), `order.completed` (settle), and `order.cancelled` / `order.expired` (refund); the Notification Service reacts to `order.accepted`, `order.in_transit` and `order.delivered`. `IN_TRANSIT` is accepted as a backwards-compatible status alias for `PICKED_UP`.
+Every transition except `PENDING → REJECTED` and admin unassign writes one `order.*` outbox row in the same transaction as the status change (`order.reservation.requested`, `order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.cancelled`, `order.expired`). The Credit Service reacts to `order.reservation.requested` (reserve escrow and emit `credit.reservation.*`), `order.completed` (settle), and `order.cancelled` / `order.expired` (refund); the Notification Service reacts to `order.accepted`, `order.in_transit` and `order.delivered`. `GET /api/orders?status=PICKED_UP` is accepted as a query alias for `IN_TRANSIT`.
 
 ### Creating an order (Approach B2 Asynchronous Reservation Saga)
 
@@ -188,17 +188,17 @@ sequenceDiagram
   else status is not ACCEPTED
     OS-->>Cour: 409 cannot mark errand as picked up from status X
   else checks pass
-    OS->>DB: UPDATE orders SET status = PICKED_UP, picked_up_at = now, version + 1<br/>WHERE id AND status = ACCEPTED AND version = read AND courier_id = caller
+    OS->>DB: UPDATE orders SET status = IN_TRANSIT, picked_up_at = now, version + 1<br/>WHERE id AND status = ACCEPTED AND version = read AND courier_id = caller
     alt 0 rows
       OS-->>Cour: 409 errand was modified concurrently
     else 1 row
       OS->>DB: INSERT outbox_events order.in_transit (courierUsername when the token has it), COMMIT
-      OS-->>Cour: 200 PICKED_UP
+      OS-->>Cour: 200 IN_TRANSIT
       OS-)MQ: order.in_transit via Debezium CDC / outbox
     end
   end
   Cour->>OS: POST /api/orders/:id/deliver
-  OS->>DB: same shape, courier_id = caller, status PICKED_UP (or IN_TRANSIT) to DELIVERED, delivered_at = now
+  OS->>DB: same shape, courier_id = caller, status IN_TRANSIT to DELIVERED, delivered_at = now
   OS->>DB: INSERT outbox_events order.delivered, COMMIT
   OS-->>Cour: 200 DELIVERED
   OS-)MQ: order.delivered via Debezium CDC / outbox
@@ -238,7 +238,7 @@ sequenceDiagram
   OS->>DB: BEGIN, SELECT the order
   alt requester_id is not the caller
     OS-->>Req: 403 only the requester can cancel this errand
-  else PICKED_UP, IN_TRANSIT, DELIVERED or COMPLETED
+  else IN_TRANSIT, DELIVERED or COMPLETED
     OS-->>Req: 409 already picked up or completed
   else CANCELLED, EXPIRED or REJECTED
     OS-->>Req: 409 already in terminal state
@@ -290,7 +290,7 @@ sequenceDiagram
   note over Adm,MQ: /admin/unassign: only from ACCEPTED, tag [Admin Courier Unassign by ...], clears courier_id, accepted_at and courier_contact_note, back to OPEN, writes no outbox row
 ```
 
-The three admin routes share one shape (`handleAdminCancelOrder`, `handleAdminCompleteOrder`, `handleAdminUnassignOrder` in `order.repository.ts`): the audit tag is appended to `special_notes` with a `" | "` separator (or becomes the whole field when it was empty), the row is updated with the same `status` and `version` clause as the user routes, and `expectedVersion` from the portal is compared against the row before that update. Admin cancel is allowed from `OPEN`, `ACCEPTED`, `PICKED_UP` (`IN_TRANSIT`), and `DELIVERED`, and keeps `courier_id` on the row.
+The three admin routes share one shape (`handleAdminCancelOrder`, `handleAdminCompleteOrder`, `handleAdminUnassignOrder` in `order.repository.ts`): the audit tag is appended to `special_notes` with a `" | "` separator (or becomes the whole field when it was empty), the row is updated with the same `status` and `version` clause as the user routes, and `expectedVersion` from the portal is compared against the row before that update. Admin cancel is allowed from `OPEN`, `ACCEPTED`, `IN_TRANSIT`, and `DELIVERED`, and keeps `courier_id` on the row.
 
 ## Run
 
@@ -332,7 +332,7 @@ In Docker the container start command runs `prisma migrate deploy`, then the see
 | `GET /:id` | any token (`PENDING` / `REJECTED` visible only to requester or `ADMIN`) | — | 200 `{ data: OrderDTO }` |
 | `POST /` | any token (becomes the requester) | `CreateOrderRequest` | 202 `{ data: OrderDTO, message: "Order accepted and pending credit reservation" }` (`status: "PENDING"`) |
 | `POST /:id/accept` | any token except the requester | optional `{ courierContactNote }` (≤ 255) | 200 `ACCEPTED` order |
-| `POST /:id/pickup` | assigned courier | — | 200 `PICKED_UP` order |
+| `POST /:id/pickup` | assigned courier | — | 200 `IN_TRANSIT` order |
 | `POST /:id/deliver` | assigned courier | — | 200 `DELIVERED` order |
 | `POST /:id/complete` | requester | — | 200 `COMPLETED` order |
 | `POST /:id/cancel` | requester | — | 200 `CANCELLED` order |
@@ -344,13 +344,13 @@ List query parameters:
 
 | Parameter | Effect |
 |---|---|
-| `status` | absent or `OPEN`: `OPEN` orders with `expiresAt` in the future; `ALL`: every visible order; `IN_TRANSIT` or `PICKED_UP`: matches both `PICKED_UP` and `IN_TRANSIT`; `PENDING` or `REJECTED`: restricted to caller's own orders unless `ADMIN` |
+| `status` | absent or `OPEN`: `OPEN` orders with `expiresAt` in the future; `ALL`: every visible order; `IN_TRANSIT` (or query alias `PICKED_UP`): `IN_TRANSIT` orders; `PENDING` or `REJECTED`: restricted to caller's own orders unless `ADMIN` |
 | `requesterId`, `courierId` | filter by requester or courier UUID; non-`ADMIN` callers may only pass their own `userId` (403 otherwise) |
 | `campusZone` | case-insensitive equality |
 | `search` | case-insensitive "contains" over `orderCode`, `itemDescription`, `dropoffLocation`, `supplierName` |
 | `page`, `limit` | integers ≥ 1; `limit` ≤ 100, default 50; newest first |
 
-Activity: `requested` = the caller's own orders that are not `COMPLETED`, `CANCELLED`, `EXPIRED`, `REJECTED` or past `expiresAt` (includes `PENDING`); `delivering` = orders the caller couriers in `ACCEPTED`, `PICKED_UP` (`IN_TRANSIT`), `DELIVERED`; `history` = the caller's own finished, expired, or rejected orders plus `COMPLETED` orders the caller couriered.
+Activity: `requested` = the caller's own orders that are not `COMPLETED`, `CANCELLED`, `EXPIRED`, `REJECTED` or past `expiresAt` (includes `PENDING`); `delivering` = orders the caller couriers in `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`; `history` = the caller's own finished, expired, or rejected orders plus `COMPLETED` orders the caller couriered.
 
 Errors: body `{ success: false, error }`.
 
@@ -376,12 +376,12 @@ Errors: body `{ success: false, error }`.
 | reservation succeeded (overdue) | `credit.reservation.succeeded` consumer | `PENDING` (`expiresAt ≤ now`) | `EXPIRED` | `order.expired` |
 | reservation failed | `credit.reservation.failed` consumer | `PENDING` | `REJECTED` (`rejectionReason` set) | none |
 | accept | any user but the requester | `OPEN`, `expiresAt` in the future | `ACCEPTED` (`courierId`, `acceptedAt`, `courierContactNote` set) | `order.accepted` |
-| pickup | assigned courier | `ACCEPTED` | `PICKED_UP` (`pickedUpAt`) | `order.in_transit` |
-| deliver | assigned courier | `PICKED_UP` (`IN_TRANSIT`) | `DELIVERED` (`deliveredAt`) | `order.delivered` |
+| pickup | assigned courier | `ACCEPTED` | `IN_TRANSIT` (`pickedUpAt`) | `order.in_transit` |
+| deliver | assigned courier | `IN_TRANSIT` | `DELIVERED` (`deliveredAt`) | `order.delivered` |
 | complete | requester | `DELIVERED` | `COMPLETED` (`completedAt`) | `order.completed` |
 | cancel | requester | `OPEN`, `ACCEPTED` | `CANCELLED` (`courierId` cleared) | `order.cancelled` |
 | expire | sweeper | `OPEN` with `expiresAt` ≤ now | `EXPIRED` | `order.expired` |
-| admin cancel | ADMIN | `OPEN`, `ACCEPTED`, `PICKED_UP` (`IN_TRANSIT`), `DELIVERED` | `CANCELLED` | `order.cancelled` |
+| admin cancel | ADMIN | `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED` | `CANCELLED` | `order.cancelled` |
 | admin complete | ADMIN | `DELIVERED` | `COMPLETED` | `order.completed` |
 | admin unassign | ADMIN | `ACCEPTED` | `OPEN` (`courierId`, `acceptedAt`, `courierContactNote` cleared) | none |
 

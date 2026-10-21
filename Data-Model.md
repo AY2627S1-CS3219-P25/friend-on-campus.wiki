@@ -137,7 +137,7 @@ erDiagram
   }
 ```
 
-`status` is a `varchar`, not a database enum; the values written are `PENDING`, `REJECTED`, `OPEN`, `ACCEPTED`, `PICKED_UP` (`IN_TRANSIT` accepted as backwards-compatible alias), `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED`. `outbox_events` is tailed via PostgreSQL logical decoding (`pgoutput`) by Debezium Server 2.7 (or polled when `ORDER_OUTBOX_RELAY_ENABLED=1`).
+`status` is a `varchar`, not a database enum; the values written are `PENDING`, `REJECTED`, `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED` (`DISPUTED` is also in `OrderStatus`, and `GET /api/orders?status=PICKED_UP` is accepted as a query alias for `IN_TRANSIT`). `outbox_events` is tailed via PostgreSQL logical decoding (`pgoutput`) by Debezium Server 2.7 (or polled when `ORDER_OUTBOX_RELAY_ENABLED=1`).
 
 | Index | On |
 |---|---|

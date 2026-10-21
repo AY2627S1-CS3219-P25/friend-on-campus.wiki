@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
-Scope: Synced route table with main @ 3fd1921 (PR #153): updated POST /api/orders (202 Accepted PENDING), GET /api/orders (requesterId/courierId filters and PENDING/REJECTED visibility), POST /api/orders/:id/pickup (PICKED_UP), and removed POST /api/credits/escrow/reserve (now 403 at gateway / 404 on service).
+Scope: Synced route table with main @ 3fd1921 (PR #153): updated POST /api/orders (202 Accepted PENDING), GET /api/orders (requesterId/courierId filters and PENDING/REJECTED visibility), and removed POST /api/credits/escrow/reserve (now 403 at gateway / 404 on service).
 Author review: <to be completed by yanhwee>
 
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
@@ -43,11 +43,11 @@ Auth column: **anonymous** = no token; **student** = any valid access token (rol
 | order | GET | `/api/orders/:id` | student | One order by uuid or `orderCode` (`PENDING`/`REJECTED` visible only to requester or `ADMIN`) |
 | order | POST | `/api/orders` | student | Create (`202 Accepted`): supplier lookup, inserts `PENDING` order + `order.reservation.requested` outbox event |
 | order | POST | `/api/orders/:id/accept` | student (not the requester) | `OPEN` → `ACCEPTED`; one winner, others 409 |
-| order | POST | `/api/orders/:id/pickup` | student (assigned courier) | `ACCEPTED` → `PICKED_UP` (`order.in_transit` emitted) |
-| order | POST | `/api/orders/:id/deliver` | student (assigned courier) | `PICKED_UP` (`IN_TRANSIT`) → `DELIVERED` |
+| order | POST | `/api/orders/:id/pickup` | student (assigned courier) | `ACCEPTED` → `IN_TRANSIT` (`order.in_transit` emitted) |
+| order | POST | `/api/orders/:id/deliver` | student (assigned courier) | `IN_TRANSIT` → `DELIVERED` |
 | order | POST | `/api/orders/:id/complete` | student (requester) | `DELIVERED` → `COMPLETED`; `order.completed` settles the escrow |
 | order | POST | `/api/orders/:id/cancel` | student (requester) | `OPEN` or `ACCEPTED` → `CANCELLED`; `order.cancelled` refunds the escrow |
-| order | POST | `/api/orders/:id/admin/cancel` | admin | Any non-terminal state (`OPEN`, `ACCEPTED`, `PICKED_UP`/`IN_TRANSIT`, `DELIVERED`) → `CANCELLED`; needs `reason` |
+| order | POST | `/api/orders/:id/admin/cancel` | admin | Any non-terminal state (`OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`) → `CANCELLED`; needs `reason` |
 | order | POST | `/api/orders/:id/admin/complete` | admin | `DELIVERED` → `COMPLETED`; needs `reason` |
 | order | POST | `/api/orders/:id/admin/unassign` | admin | `ACCEPTED` → `OPEN`, courier cleared; needs `reason`; publishes no event |
 | credit :8004 | GET | `/api/credits/wallet` | student | Caller's wallet; 404 when none exists |

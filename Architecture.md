@@ -230,7 +230,7 @@ sequenceDiagram
   MQ-)NS: ORDER_ACCEPTED stored
   NS-)Req: WebSocket NOTIFICATION: bob accepted your errand and will pick the items up next.
   Cour->>OS: POST /api/orders/:id/pickup
-  OS-->>Cour: 200 PICKED_UP
+  OS-->>Cour: 200 IN_TRANSIT
   OS-)MQ: order.in_transit
   MQ-)NS: ORDER_PICKED_UP stored
   NS-)Req: NOTIFICATION: Your courier has the items and is on the way.
