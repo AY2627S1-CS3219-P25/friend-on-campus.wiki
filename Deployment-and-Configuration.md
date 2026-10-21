@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
-Scope: Synced with main @ 3fd1921 (PR #153): added debezium container, per-service PostgreSQL roles, updated order-service and credit-service environment variables and quorum queue topology, and removed broken links to deleted docs/ files.
+Scope: Synced with main @ c232de6: added debezium container, per-service PostgreSQL roles, updated order-service and credit-service environment variables and quorum queue topology, removed stale ORDER_OUTBOX_RELAY_ENABLED / OUTBOX_RELAY_* entries, and removed broken links to deleted docs/ files.
 Author review: <to be completed by yanhwee>
 
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
@@ -110,12 +110,9 @@ Every backend also reads `PORT` (its own port) and `DATABASE_URL` (its own datab
 | supplier | `SEED_CSV_PATH` | — | `data/csv/supplier-seed-data.csv` (seed only) |
 | order | `RABBITMQ_URL` | `amqp://order_service:order-service-dev@rabbitmq:5672/campus` | same, host `localhost` |
 | order | `SUPPLIER_SERVICE_URL` | `http://supplier-service:8002` | `http://localhost:8002` |
-| order | `ORDER_OUTBOX_RELAY_ENABLED` | `0` (Debezium CDC publishes outbox events) | `true` |
-| order | `ORDER_RESERVATION_QUEUE`, `ORDER_DLX`, `ORDER_DLQ` | — | `order-service.events`, `campus.events.dlx`, `order-service.events.dlq` |
-| order | `ORDER_RETRY_DELAY_MS`, `ORDER_RETRY_LIMIT` | — | 1000, 5 |
+| order | `ORDER_RETRY_DELAY_MS`, `ORDER_RETRY_LIMIT` | — | 5000, 5 |
 | order | `EVENTS_EXCHANGE`, `RABBITMQ_TIMEOUT_MS` | — | `campus.events`, 5000 (min 1000) |
 | order | `EXPIRY_SWEEPER_INTERVAL_MS` | — | 30000 (min 5000) |
-| order | `OUTBOX_RELAY_INTERVAL_MS`, `OUTBOX_BATCH_SIZE` | — | 2000 (min 500), 20 |
 | order | `ORDER_DEV_AUTH` | — | unset; `1` or `true` lets the service start without `JWT_PUBLIC_KEY` and trust an `x-user-id` header (development only) |
 | credit | `RABBITMQ_URL` | `amqp://credit_service:credit-service-dev@rabbitmq:5672/campus` | same, host `localhost` |
 | credit | `USER_SERVICE_URL` | `http://user-service:8001` | `http://localhost:8001` (used only by the wallet seed) |

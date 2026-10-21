@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
-Scope: Synced with main @ 3fd1921 (PR #153): noted per-service PostgreSQL roles in 01-init-databases.sql, updated order_db.orders (PENDING/REJECTED/PICKED_UP statuses, rejection_reason column, Debezium CDC on outbox_events), added credit_outbox_events to credit_db, updated shared event count in common-dtos, and removed the broken link to deleted docs/architecture.md.
+Scope: Synced with main @ c232de6: noted per-service PostgreSQL roles in 01-init-databases.sql, updated order_db.orders (PENDING/REJECTED/IN_TRANSIT statuses, rejection_reason column, Debezium CDC on outbox_events), added credit_outbox_events to credit_db, updated shared event count in common-dtos, and removed the broken link to deleted docs/architecture.md.
 Author review: <to be completed by yanhwee>
 
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
@@ -137,7 +137,7 @@ erDiagram
   }
 ```
 
-`status` is a `varchar`, not a database enum; the values written are `PENDING`, `REJECTED`, `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED` (`DISPUTED` is also in `OrderStatus`, and `GET /api/orders?status=PICKED_UP` is accepted as a query alias for `IN_TRANSIT`). `outbox_events` is tailed via PostgreSQL logical decoding (`pgoutput`) by Debezium Server 2.7 (or polled when `ORDER_OUTBOX_RELAY_ENABLED=1`).
+`status` is a `varchar`, not a database enum; the values written are `PENDING`, `REJECTED`, `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED` (`DISPUTED` is also in `OrderStatus`). `outbox_events` is tailed via PostgreSQL logical decoding (`pgoutput`) by Debezium Server 2.7.
 
 | Index | On |
 |---|---|

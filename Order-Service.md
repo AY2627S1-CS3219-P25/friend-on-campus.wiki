@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
-Scope: Synced with main @ 3fd1921 (PR #153) after consolidating docs/errand-specification.md into the Wiki: updated for the Approach B2 asynchronous reservation saga (202 PENDING -> OPEN/REJECTED via order.reservation.requested and credit.reservation.*), Debezium CDC outbox (with optional ORDER_OUTBOX_RELAY_ENABLED fallback), order-service.events quorum queue consumer, requesterId/courierId query filters, and removed broken links to deleted docs/ files.
+Scope: Synced with main @ c232de6 after consolidating docs/errand-specification.md into the Wiki: updated for the Approach B2 asynchronous reservation saga (202 PENDING -> OPEN/REJECTED via order.reservation.requested and credit.reservation.*), Debezium CDC outbox, order-service.events quorum queue consumer, requesterId/courierId query filters, removed stale outbox.relay.ts / ORDER_OUTBOX_RELAY_ENABLED and status=PICKED_UP query alias references, and removed broken links to deleted docs/ files.
 Author review: <to be completed by yanhwee>
 
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
@@ -35,7 +35,7 @@ flowchart LR
   GW --> R["order.routes.ts<br/>authenticate on every route,<br/>ensureAdminRole on /admin/*"]
   R --> S["order.service.ts<br/>validation, event payloads"]
   S --> SC["clients/supplier.client.ts<br/>GET /api/suppliers/:id, 4 s timeout"]
-  S --> REPO["repositories/order.repository.ts<br/>one transaction per transition"]
+  S --> REPO["orders/order.repository.ts<br/>one transaction per transition"]
   REPO --> DB[("order_db<br/>orders, outbox_events")]
   SW["orders/expiry.sweeper.ts<br/>at start, then every 30 s"] --> REPO
   DB -.->|"WAL pgoutput"| DBZ["debezium<br/>CDC outbox router"]
@@ -46,7 +46,7 @@ flowchart LR
   SC -.-> SS["supplier-service :8002"]
 ```
 
-The HTTP layer (`order.routes.ts`) only authenticates and parses; every rule lives in `order.service.ts` (input validation, supplier lookup, building the event payload, reservation outcome handling) and `order.repository.ts` (state checks and the conditional update inside one transaction). In Docker Compose, Debezium Server 2.7 tails `order_db.public.outbox_events` via PostgreSQL `pgoutput` logical replication and publishes `order.*` events to `campus.events` (an optional in-process polling relay `messaging/outbox.relay.ts` can be enabled with `ORDER_OUTBOX_RELAY_ENABLED=1` for standalone local runs without Debezium).
+The HTTP layer (`order.routes.ts`) only authenticates and parses; every rule lives in `order.service.ts` (input validation, supplier lookup, building the event payload, reservation outcome handling) and `order.repository.ts` (state checks and the conditional update inside one transaction). In Docker Compose, Debezium Server 2.7 tails `order_db.public.outbox_events` via PostgreSQL `pgoutput` logical replication and publishes `order.*` events to `campus.events`.
 
 ### Order state machine
 
@@ -72,7 +72,7 @@ stateDiagram-v2
   EXPIRED --> [*]
 ```
 
-Every transition except `PENDING → REJECTED` and admin unassign writes one `order.*` outbox row in the same transaction as the status change (`order.reservation.requested`, `order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.cancelled`, `order.expired`). The Credit Service reacts to `order.reservation.requested` (reserve escrow and emit `credit.reservation.*`), `order.completed` (settle), and `order.cancelled` / `order.expired` (refund); the Notification Service reacts to `order.accepted`, `order.in_transit` and `order.delivered`. `GET /api/orders?status=PICKED_UP` is accepted as a query alias for `IN_TRANSIT`.
+Every transition except `PENDING → REJECTED` and admin unassign writes one `order.*` outbox row in the same transaction as the status change (`order.reservation.requested`, `order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.cancelled`, `order.expired`). The Credit Service reacts to `order.reservation.requested` (reserve escrow and emit `credit.reservation.*`), `order.completed` (settle), and `order.cancelled` / `order.expired` (refund); the Notification Service reacts to `order.accepted`, `order.in_transit` and `order.delivered`.
 
 ### Creating an order (Approach B2 Asynchronous Reservation Saga)
 
@@ -141,11 +141,9 @@ sequenceDiagram
 
 The `WHERE status = 'OPEN' AND version = <version read>` clause is the whole locking strategy: PostgreSQL lets only one of two concurrent updates match the row, the other sees zero rows and the transaction is rolled back with a 409. If B's read already sees `ACCEPTED` it fails earlier with 409 "already been claimed". Pickup, deliver, complete and cancel use the same clause with the expected status and, where relevant, `courier_id` or `requester_id`; the admin routes add the optional `expectedVersion` from the portal.
 
-### Outbox delivery (Debezium CDC and optional polling relay)
+### Outbox delivery (Debezium CDC)
 
-In Docker Compose (`ORDER_OUTBOX_RELAY_ENABLED=0`), Debezium Server 2.7 (`docker/debezium/application.properties`) streams `INSERT` rows from `order_db.public.outbox_events` via PostgreSQL `pgoutput` logical decoding and routes them directly to `campus.events` using `event_type` as the routing key and `id` as the AMQP `messageId`.
-
-When `ORDER_OUTBOX_RELAY_ENABLED=1` (default when running standalone on the host without Debezium), the in-process `messaging/outbox.relay.ts` polls `outbox_events` with `status = 'PENDING'` oldest first every `OUTBOX_RELAY_INTERVAL_MS` (2 s) and on `trigger()`, publishes to `campus.events` with publisher confirms, and marks rows `DELIVERED`.
+Debezium Server 2.7 (`docker/debezium/application.properties`) streams `INSERT` rows from `order_db.public.outbox_events` via PostgreSQL `pgoutput` logical decoding and routes them directly to `campus.events` using `event_type` as the routing key and `id` as the AMQP `messageId`.
 
 ### Expiry sweeper
 
@@ -160,9 +158,6 @@ flowchart TD
   C -- "yes" --> O["INSERT outbox_events order.expired<br/>(orderId, orderCode, requesterId, rewardCredits)"]
   C -- "no: accepted or cancelled in between" --> L
   O --> L
-  L --> T{"expired at least one?"}
-  T -- yes --> R["outboxRelay.trigger()"]
-  T -- no --> X
 ```
 
 The sweeper is the only transition that does not use the `version` column: `status = 'OPEN'` alone is enough, because the only competing writers (accept, cancel, admin cancel) all change the status. A failing sweep is logged and retried at the next tick. Before the sweeper runs, an overdue `OPEN` order is already hidden from `GET /api/orders` and refused by accept with 409.
@@ -307,18 +302,16 @@ In Docker the container start command runs `prisma migrate deploy`, then the see
 
 | Variable | Used for | Default | Compose value |
 |---|---|---|---|
-| `PORT` | HTTP port | `8003` | `8003` |
-| `DATABASE_URL` | Prisma connection | `postgresql://postgres:postgres@localhost:5432/order_db` | `postgresql://order_svc:order-svc-dev@postgres:5432/order_db` |
+| `PORT` (or `ORDER_SERVICE_PORT`) | HTTP port | `8003` | `8003` |
+| `DATABASE_URL` (or `ORDER_DATABASE_URL`) | Prisma connection | `postgresql://order_svc:order-service-dev@localhost:5432/order_db` | `postgresql://order_svc:order-svc-dev@postgres:5432/order_db` |
 | `SUPPLIER_SERVICE_URL` | supplier lookup | `http://localhost:8002` | `http://supplier-service:8002` |
 | `JWT_PUBLIC_KEY` | access-token verification | empty (start-up fails unless `ORDER_DEV_AUTH=1`) | from `.env`, required |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | required `iss` / `aud` | `friend-on-campus-user-service`, `friend-on-campus-services` | same |
-| `RABBITMQ_URL` | consumer / publisher connection | `amqp://order_service:order-service-dev@localhost:5672/campus` | `…@rabbitmq:5672/campus` |
-| `EVENTS_EXCHANGE` | exchange published to / bound to | `campus.events` | not set |
-| `ORDER_RESERVATION_QUEUE`, `ORDER_DLX`, `ORDER_DLQ` | quorum queue and dead-letter topology for `credit.reservation.*` | `order-service.events`, `campus.events.dlx`, `order-service.events.dlq` | not set |
-| `ORDER_RETRY_DELAY_MS`, `ORDER_RETRY_LIMIT` | retry delay and max delivery attempts on `order-service.events` | `1000`, `5` | not set |
-| `ORDER_OUTBOX_RELAY_ENABLED` | `0` when Debezium CDC publishes `outbox_events`; `1` for local polling relay | `true` | `0` |
+| `RABBITMQ_URL` | reservation consumer connection | `amqp://order_service:order-service-dev@localhost:5672/campus` | `…@rabbitmq:5672/campus` |
+| `EVENTS_EXCHANGE` | exchange bound to by `order-service.events` (DLX/DLQ `order-service.events.dlq`) | `campus.events` | not set |
+| `ORDER_RETRY_DELAY_MS`, `ORDER_RETRY_LIMIT` | retry delay (≥ 1) and max delivery attempts (≥ 0) on `order-service.events` | `5000`, `5` | not set |
+| `RABBITMQ_TIMEOUT_MS` | RabbitMQ connection timeout (≥ 1000) | `5000` | not set |
 | `EXPIRY_SWEEPER_INTERVAL_MS` | expiry sweep period (≥ 5000) | `30000` | not set |
-| `OUTBOX_RELAY_INTERVAL_MS`, `OUTBOX_BATCH_SIZE` | local outbox poll period (≥ 500) and batch size | `2000`, `20` | not set |
 | `ORDER_DEV_AUTH` | `1` or `true`: with no `JWT_PUBLIC_KEY`, identity is taken from the `x-user-id` (and `x-user-role`) headers | unset | not set |
 
 ## API (mounted at `/api/orders`; every route needs an access token)
@@ -344,7 +337,7 @@ List query parameters:
 
 | Parameter | Effect |
 |---|---|
-| `status` | absent or `OPEN`: `OPEN` orders with `expiresAt` in the future; `ALL`: every visible order; `IN_TRANSIT` (or query alias `PICKED_UP`): `IN_TRANSIT` orders; `PENDING` or `REJECTED`: restricted to caller's own orders unless `ADMIN` |
+| `status` | absent or `OPEN`: `OPEN` orders with `expiresAt` in the future; `ALL`: every visible order; `IN_TRANSIT`: `IN_TRANSIT` orders; `PENDING` or `REJECTED`: restricted to caller's own orders unless `ADMIN` |
 | `requesterId`, `courierId` | filter by requester or courier UUID; non-`ADMIN` callers may only pass their own `userId` (403 otherwise) |
 | `campusZone` | case-insensitive equality |
 | `search` | case-insensitive "contains" over `orderCode`, `itemDescription`, `dropoffLocation`, `supplierName` |
@@ -389,7 +382,7 @@ Admin actions need `reason` (1–500 characters) and append `[Admin Cancel by <a
 
 ## Data
 
-`src/database/prisma/schema.prisma`, migrations `20261007120000_init_order_service`, `20261019120000_add_order_rejection_reason`.
+`prisma/schema.prisma`, migrations `20261007120000_init_order_service`, `20261019120000_add_order_rejection_reason`.
 
 | Table | Columns | Notes |
 |---|---|---|
@@ -400,7 +393,8 @@ Seed (`src/database/seed.ts`): when `orders` is empty, inserts two `OPEN` orders
 
 ## Tests
 
-- Unit (`npm run test:unit --workspace=@campus-errand/order-service`, `node --test` via tsx): `test/order.service.test.ts` (create validation, `PENDING` order + `order.reservation.requested`, reservation succeeded → `OPEN` or `EXPIRED`, reservation failed → `REJECTED`, supplier missing / inactive / unavailable, accept with and without `courierUsername`, self-accept, single winner, expired accept, happy path to `COMPLETED`, actor checks, cancel rules, expiry sweeper, activity partition, query filters and `PENDING`/`REJECTED` visibility, admin cancel / complete / unassign and `expectedVersion`), `test/app.test.ts` (HTTP routes, 401 without a token, 409 on a second claim, 400 on bad paging, 403 for students on admin routes), `test/outbox.relay.test.ts` (delivered, retry kept `PENDING`, poisoned payload `FAILED`).
+- Unit (`npm run test:unit --workspace=@campus-errand/order-service`, `node --test` via tsx): `test/order.service.test.ts` (create validation, `PENDING` order + `order.reservation.requested`, reservation succeeded → `OPEN` or `EXPIRED`, reservation failed → `REJECTED`, supplier missing / inactive / unavailable, accept with and without `courierUsername`, self-accept, single winner, expired accept, happy path to `COMPLETED`, actor checks, cancel rules, expiry sweeper, activity partition, query filters and `PENDING`/`REJECTED` visibility, admin cancel / complete / unassign and `expectedVersion`), `test/app.test.ts` (HTTP routes, 401 without a token, 409 on a second claim, 400 on bad paging, 403 for students on admin routes).
 - Messaging (`npm run test:messaging --workspace=@campus-errand/order-service`): `test/messaging.integration.test.ts` (real RabbitMQ quorum queue `order-service.events` and `credit.reservation.*` consumption).
+- Seed (`npm run test:seed --workspace=@campus-errand/order-service`): `test/seed.integration.test.ts` (idempotent seed validation against a migrated `_test` database).
 
 See [[Testing and Evidence]].

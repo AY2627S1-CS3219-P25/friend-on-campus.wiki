@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
-Scope: Synced with main @ 3fd1921 (PR #153) after consolidating repository docs/ into the Wiki: updated for the Approach B2 asynchronous reservation saga (202 PENDING -> OPEN/REJECTED), Debezium CDC outbox for order_db, credit_outbox_events polling relay, @campus-errand/messaging quorum queues with x-delivery-count, per-service PostgreSQL roles, PICKED_UP status, and removed broken links to deleted docs/ files.
+Scope: Synced with main @ c232de6 after consolidating repository docs/ into the Wiki: updated for the Approach B2 asynchronous reservation saga (202 PENDING -> OPEN/REJECTED), Debezium CDC outbox for order_db, credit_outbox_events polling relay, @campus-errand/messaging quorum queues with x-delivery-count, per-service PostgreSQL roles, IN_TRANSIT status, and removed broken links to deleted docs/ files.
 Author review: <to be completed by yanhwee>
 
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
@@ -268,7 +268,7 @@ sequenceDiagram
   note over Cour: nothing is pushed to bob, the errand is gone from his next activity fetch
 ```
 
-`handleCancelOrder` in `order.service.ts` builds the event before the write, and `cancelOrder` in `order.repository.ts` refuses `PICKED_UP` (`IN_TRANSIT`), `DELIVERED` and `COMPLETED` (409 "already been picked up or completed") and the terminal `CANCELLED` / `EXPIRED` / `REJECTED` states (409), and checks `requesterId` (403). The conditional update also clears `courier_id`, so an `ACCEPTED` errand cancelled by its requester does not go back to the pool: it becomes `CANCELLED`, not `OPEN`. The same `order.cancelled` payload is produced by `POST /:id/admin/cancel`, which may also cancel `PICKED_UP` (`IN_TRANSIT`) and `DELIVERED` orders.
+`handleCancelOrder` in `order.service.ts` builds the event before the write, and `cancelOrder` in `order.repository.ts` refuses `IN_TRANSIT`, `DELIVERED` and `COMPLETED` (409 "already been picked up or completed") and the terminal `CANCELLED` / `EXPIRED` / `REJECTED` states (409), and checks `requesterId` (403). The conditional update also clears `courier_id`, so an `ACCEPTED` errand cancelled by its requester does not go back to the pool: it becomes `CANCELLED`, not `OPEN`. The same `order.cancelled` payload is produced by `POST /:id/admin/cancel`, which may also cancel `IN_TRANSIT` and `DELIVERED` orders.
 
 The courier learns nothing from the system: the Notification Service maps `order.cancelled` to no notification (`notifications/events.ts`), and the Credit Service never touches the courier's wallet on a refund (`credits/service.ts`, `refund`).
 
@@ -309,7 +309,7 @@ Broker: vhost `campus`; durable topic exchange `campus.events`; routing key = `e
 | `credit.reservation.failed` | credit-service | `orderId, requesterId, rewardCredits, reason` | `PENDING → REJECTED` (saves `rejection_reason`) | not bound | not bound |
 | `order.created` | order-service | `orderId, orderCode, requesterId, rewardCredits, campusZone, expiresAt` | not bound | not bound | Acknowledged, no notification |
 | `order.accepted` | order-service | `orderId, orderCode, requesterId, courierId, courierUsername?` | not bound | not bound | `ORDER_ACCEPTED` |
-| `order.in_transit` | order-service | as accepted (`orderCode` optional in the DTO; emitted on `/pickup` → `PICKED_UP`) | not bound | not bound | `ORDER_PICKED_UP` |
+| `order.in_transit` | order-service | as accepted (`orderCode` optional in the DTO; emitted on `/pickup` → `IN_TRANSIT`) | not bound | not bound | `ORDER_PICKED_UP` |
 | `order.delivered` | order-service | as accepted | not bound | not bound | `ORDER_DELIVERED` |
 | `order.completed` | order-service | `orderId, orderCode?, requesterId, courierId, rewardCredits` | not bound | Settle the escrow to the courier | Acknowledged, no notification |
 | `order.cancelled` | order-service | `orderId, orderCode?, requesterId, rewardCredits` | not bound | Refund the escrow | Acknowledged, no notification |
@@ -367,8 +367,8 @@ All three consumers (`order-service`, `credit-service`, `notification-service`) 
 |---|---|---|---|
 | Table | `outbox_events` in `user_db` | `outbox_events` in `order_db` | `credit_outbox_events` in `credit_db` |
 | Written with | the new user row, same transaction | every order state change except admin unassign, same transaction | `order.reservation.requested` handling (`credit.reservation.succeeded` / `credit.reservation.failed`), same `Serializable` transaction |
-| Relay mechanism | Polling relay every 2 s, batch 20; also triggered right after registration | **Debezium Server 2.7 CDC** tailing PostgreSQL WAL (`pgoutput`, `docker/debezium/application.properties`), or in-process polling relay when `ORDER_OUTBOX_RELAY_ENABLED=1` | Polling relay every 1 s (`CREDIT_OUTBOX_RELAY_INTERVAL_MS`), batch 20 (`CREDIT_OUTBOX_BATCH_SIZE`); also triggered right after reservation |
-| On publisher confirm | row `DELIVERED` | CDC streams directly from WAL (or polling relay marks `DELIVERED`) | row `DELIVERED` |
+| Relay mechanism | Polling relay every 2 s, batch 20; also triggered right after registration | **Debezium Server 2.7 CDC** tailing PostgreSQL WAL (`pgoutput`, `docker/debezium/application.properties`) | Polling relay every 1 s (`CREDIT_OUTBOX_RELAY_INTERVAL_MS`), batch 20 (`CREDIT_OUTBOX_BATCH_SIZE`); also triggered right after reservation |
+| On publisher confirm | row `DELIVERED` | CDC streams directly from WAL | row `DELIVERED` |
 | On broker failure | row stays `PENDING`, `retry_count` + 1, batch stops | Debezium persists WAL offsets in `/debezium/data/offsets.dat` and retries until broker confirms | row stays `PENDING`, `retry_count` + 1, batch stops |
 
 Order and credit events carry the AMQP `messageId` = `eventId`. Consumers deduplicate on `eventId`: the Credit Service in `processed_credit_events`, the Notification Service by the unique `notifications.event_id`, and the Order Service by the conditional `WHERE status = 'PENDING'` state transition.
