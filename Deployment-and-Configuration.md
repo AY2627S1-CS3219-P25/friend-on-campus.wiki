@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
+Scope: Synced with main @ 3fd1921 (PR #153): added debezium container, per-service PostgreSQL roles, updated order-service and credit-service environment variables and quorum queue topology, and removed broken links to deleted docs/ files.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Refreshed for main @ 7f2d972 from docker-compose.yml, the Dockerfiles, gateway/nginx.conf, the apps' nginx.conf and vite.config.ts, every services/*/src/config.ts, docker/rabbitmq/definitions.json and CLAUDE.md section 4: multi-stage non-root images, init: true, su-exec rabbitmq probe, healthchecks, new gateway routes, every environment variable per service, broker accounts and queues. No rationale.
 Author review: <to be completed by Reallyeasy1>
@@ -17,11 +21,12 @@ Everything runs locally with Docker Compose (`docker-compose.yml`); there is no 
 
 | Compose service | Image or build | Host port | Healthcheck | Starts after | Restart |
 |---|---|---|---|---|---|
-| `postgres` | `postgres:16.15-alpine3.24` (digest-pinned) | 5432 | `pg_isready -U postgres` | — | — |
+| `postgres` | `postgres:16.15-alpine3.24` (digest-pinned, `-c wal_level=logical`) | 5432 | `pg_isready -U postgres` | — | — |
 | `rabbitmq` | `rabbitmq:3.13.7-management-alpine` (digest-pinned) | 5672, 15672 | `su-exec rabbitmq rabbitmq-diagnostics check_port_connectivity`, 60 s start period | — | — |
 | `user-service` | `services/user-service/Dockerfile` | 8001 | `GET /ready` | postgres, rabbitmq healthy | — |
 | `supplier-service` | `services/supplier-service/Dockerfile` | 8002 | `GET /health` | postgres healthy | — |
-| `order-service` | `services/order-service/Dockerfile` | 8003 | `GET /health` | postgres, rabbitmq healthy | — |
+| `order-service` | `services/order-service/Dockerfile` | 8003 | `GET /ready` | postgres, rabbitmq healthy | `unless-stopped` |
+| `debezium` | `quay.io/debezium/server:2.7` (`docker/debezium/application.properties`) | — | — | postgres, rabbitmq, order-service healthy | `unless-stopped` |
 | `credit-service` | `services/credit-service/Dockerfile` | 8004 | `GET /health` | postgres, rabbitmq, user-service healthy | `unless-stopped` |
 | `notification-service` | `services/notification-service/Dockerfile` | 8005 | `GET /ready` (database answers and consumer bound) | postgres, rabbitmq healthy | `unless-stopped` |
 | `student-app` | `apps/student-app/Dockerfile` (build arg `VITE_SHOW_WS_STATUS`) | 5173 | `wget http://127.0.0.1:5173/` | — | — |
@@ -38,8 +43,8 @@ Container names are `campuserrand-<name>` (`campuserrand-gateway` for the gatewa
 | Installs | Stages copy the root `package-lock.json` and run workspace-scoped `npm ci`. A new dependency needs the workspace `package.json` and the root lockfile; runtime tools go in `dependencies`. |
 | Non-root | Every application runtime stage ends with `USER node` (backends) or `USER nginx` (apps). |
 | Backend start command | `prisma migrate deploy` → seed → `exec node dist/index.js`. The user and supplier seeds must succeed; the credit and order seeds log a message and continue if they fail; notification has no seed. |
-| PID 1 | Each backend has `init: true` in Compose so SIGTERM reaches `node`. user, order and credit register a SIGTERM handler in `src/index.ts`; supplier and notification do not (CLAUDE.md §4). |
-| RabbitMQ probe | Runs as the `rabbitmq` user via `su-exec`; the container itself stays root so its entrypoint can chown `/var/lib/rabbitmq` on start (CLAUDE.md §4). |
+| PID 1 | Each backend has `init: true` in Compose so SIGTERM reaches `node`. |
+| RabbitMQ probe | Runs as the `rabbitmq` user via `su-exec`; the container itself stays root so its entrypoint can chown `/var/lib/rabbitmq` on start. |
 | `.dockerignore` | excludes `*.md` |
 
 ### Frontend containers
@@ -61,6 +66,7 @@ So in Compose the apps reach the APIs through the gateway, whether opened on :80
 | `/api/users/`, `= /api/users` | user-service:8001 |
 | `/api/suppliers/`, `/api/suppliers` | supplier-service:8002 |
 | `/api/orders/`, `/api/orders` | order-service:8003 |
+| `/api/credits/escrow/reserve` | `403` from nginx (legacy synchronous endpoint removed) |
 | `/api/credits/`, `= /api/credits` | credit-service:8004 |
 | `/api/notifications/`, `= /api/notifications` | notification-service:8005 |
 | `/ws/` | notification-service:8005 `/` (WebSocket upgrade, 86400 s read and send timeouts) |
@@ -94,7 +100,7 @@ npm run generate:jwt-keys -- --print > .env
 
 ### Per service (set in `docker-compose.yml`, defaults in each `src/config.ts`)
 
-Every backend also reads `PORT` (its own port) and `DATABASE_URL` (its own database; `postgresql://postgres:postgres@postgres:5432/<db>` in Compose). Every Prisma schema reads `DATABASE_URL` from the environment.
+Every backend also reads `PORT` (its own port) and `DATABASE_URL` (its own database; in Compose each service connects with its dedicated least-privilege role `postgresql://<svc>_svc:<svc>-svc-dev@postgres:5432/<db>`). Every Prisma schema reads `DATABASE_URL` from the environment.
 
 | Service | Variable | Compose value | Default when unset |
 |---|---|---|---|
@@ -103,7 +109,10 @@ Every backend also reads `PORT` (its own port) and `DATABASE_URL` (its own datab
 | user | `NODE_ENV` | — | `development`; `production` adds `Secure` to the refresh cookie |
 | supplier | `SEED_CSV_PATH` | — | `data/csv/supplier-seed-data.csv` (seed only) |
 | order | `RABBITMQ_URL` | `amqp://order_service:order-service-dev@rabbitmq:5672/campus` | same, host `localhost` |
-| order | `CREDIT_SERVICE_URL`, `SUPPLIER_SERVICE_URL` | `http://credit-service:8004`, `http://supplier-service:8002` | `http://localhost:8004`, `http://localhost:8002` |
+| order | `SUPPLIER_SERVICE_URL` | `http://supplier-service:8002` | `http://localhost:8002` |
+| order | `ORDER_OUTBOX_RELAY_ENABLED` | `0` (Debezium CDC publishes outbox events) | `true` |
+| order | `ORDER_RESERVATION_QUEUE`, `ORDER_DLX`, `ORDER_DLQ` | — | `order-service.events`, `campus.events.dlx`, `order-service.events.dlq` |
+| order | `ORDER_RETRY_DELAY_MS`, `ORDER_RETRY_LIMIT` | — | 1000, 5 |
 | order | `EVENTS_EXCHANGE`, `RABBITMQ_TIMEOUT_MS` | — | `campus.events`, 5000 (min 1000) |
 | order | `EXPIRY_SWEEPER_INTERVAL_MS` | — | 30000 (min 5000) |
 | order | `OUTBOX_RELAY_INTERVAL_MS`, `OUTBOX_BATCH_SIZE` | — | 2000 (min 500), 20 |
@@ -111,11 +120,12 @@ Every backend also reads `PORT` (its own port) and `DATABASE_URL` (its own datab
 | credit | `RABBITMQ_URL` | `amqp://credit_service:credit-service-dev@rabbitmq:5672/campus` | same, host `localhost` |
 | credit | `USER_SERVICE_URL` | `http://user-service:8001` | `http://localhost:8001` (used only by the wallet seed) |
 | credit | `CREDIT_EXCHANGE`, `CREDIT_QUEUE` | — | `campus.events`, `credit-service.events` |
-| credit | `CREDIT_RETRY_EXCHANGE`, `CREDIT_RETRY_QUEUE`, `CREDIT_DLX`, `CREDIT_DLQ` | — | `credit-service.events.retry` (both), `campus.events.dlx`, `credit-service.events.dlq` |
+| credit | `CREDIT_DLX`, `CREDIT_DLQ` | — | `campus.events.dlx`, `credit-service.events.dlq` |
 | credit | `CREDIT_RETRY_DELAY_MS`, `CREDIT_RETRY_LIMIT` | — | 1000, 5 |
+| credit | `CREDIT_OUTBOX_RELAY_INTERVAL_MS`, `CREDIT_OUTBOX_BATCH_SIZE` | — | 1000, 20 |
 | notification | `RABBITMQ_URL` | `amqp://notification_service:notification-service-dev@rabbitmq:5672/campus` | same, host `localhost` |
 | notification | `NOTIFICATION_EXCHANGE`, `NOTIFICATION_QUEUE` | — | `campus.events`, `notification-service.events` |
-| notification | `NOTIFICATION_RETRY_EXCHANGE`, `NOTIFICATION_RETRY_QUEUE`, `NOTIFICATION_DLX`, `NOTIFICATION_DLQ` | — | `notification-service.events.retry` (both), `notification-service.events.dlx`, `notification-service.events.dlq` |
+| notification | `NOTIFICATION_DLX`, `NOTIFICATION_DLQ` | — | `notification-service.events.dlx`, `notification-service.events.dlq` |
 | notification | `NOTIFICATION_RETRY_DELAY_MS`, `NOTIFICATION_RETRY_LIMIT` | — | 2000, 30 |
 
 ### Vite dev proxies (host-based dev only)
@@ -123,8 +133,7 @@ Every backend also reads `PORT` (its own port) and `DATABASE_URL` (its own datab
 | App | Variable | Default target |
 |---|---|---|
 | both | `GATEWAY_URL` | unset; when set, every proxied path goes to it |
-| both | `USER_SERVICE_URL`, `SUPPLIER_SERVICE_URL` | `http://localhost:8001`, `http://localhost:8002` |
-| admin-portal | `ORDER_SERVICE_URL` | `http://localhost:8003` |
+| both | `USER_SERVICE_URL`, `SUPPLIER_SERVICE_URL`, `ORDER_SERVICE_URL` | `http://localhost:8001`, `http://localhost:8002`, `http://localhost:8003` |
 | student-app | `CREDIT_SERVICE_URL`, `NOTIFICATION_SERVICE_URL` | `http://localhost:8004`, `ws://localhost:8005` (HTTP for `/api/notifications`) |
 | student-app | `ADMIN_PORTAL_URL` | `http://localhost:5174` (`/admin` proxy) |
 
@@ -132,31 +141,33 @@ Without `GATEWAY_URL`, any other `/api` path goes to the supplier service. The C
 
 ## Broker (`docker/rabbitmq/definitions.json`)
 
-Imported at boot (`docker/rabbitmq/rabbitmq.conf`, `definitions.skip_if_unchanged = true`). Vhost `campus`. Exchanges in the file: `campus.events` (topic; routing key = event type) and `campus.events.dlx` (direct). Queues are declared by the consuming services at start-up, not in the file.
+Imported at boot (`docker/rabbitmq/rabbitmq.conf`, `definitions.skip_if_unchanged = true`). Vhost `campus`. Exchanges in the file: `campus.events` (topic; routing key = event type) and `campus.events.dlx` (direct). Quorum queues are declared by the consuming services at start-up via `@campus-errand/messaging`.
 
 | Account | Password | Permissions |
 |---|---|---|
 | `campus_admin` | `campus-admin-dev` | administrator tag, everything; management UI on :15672 |
-| `user_service` | `user-service-dev` | write `campus.events` only |
-| `order_service` | `order-service-dev` | write `campus.events` only |
-| `credit_service` | `credit-service-dev` | configure / read `campus.events`, `campus.events.dlx`, `credit-service.events` (`.retry`, `.dlq`); write the default exchange, the DLX and its own queues |
-| `notification_service` | `notification-service-dev` | configure / read `campus.events` and `notification-service.events*`; write the default exchange and its own resources |
+| `user_service` | `user-service-dev` | write `campus.events` (`user.registered`) only |
+| `debezium` | `debezium-dev` | write `campus.events` (`order.*`) only |
+| `order_service` | `order-service-dev` | configure / read / write `campus.events`, `campus.events.dlx`, `order-service.events*` |
+| `credit_service` | `credit-service-dev` | configure / read / write `campus.events`, `campus.events.dlx`, `credit-service.events*` |
+| `notification_service` | `notification-service-dev` | configure / read `campus.events` and `notification-service.events*`; write its own resources |
 | `credit_test` | in the definitions file | `credit-test.*` resources only (credit messaging tests) |
 
-| Queue (declared by) | Retry | Dead letters |
+| Quorum Queue (declared by) | Retry (`x-delivery-count`) | Dead letters |
 |---|---|---|
-| `credit-service.events` (credit) | `credit-service.events.retry`, 1 s, 5 attempts | `credit-service.events.dlq` via `campus.events.dlx` |
-| `notification-service.events` (notification) | `notification-service.events.retry`, 2 s, 30 attempts | `notification-service.events.dlq` via `notification-service.events.dlx` |
+| `order-service.events` (order) | 1 s delay, 5 attempts | `order-service.events.dlq` via `campus.events.dlx` |
+| `credit-service.events` (credit) | 1 s delay, 5 attempts | `credit-service.events.dlq` via `campus.events.dlx` |
+| `notification-service.events` (notification) | 2 s delay, 30 attempts | `notification-service.events.dlq` via `notification-service.events.dlx` |
 
-Producers: user-service (`user.registered`) and order-service (`order.*`), both through a transactional outbox. Event fields: [`packages/common-dtos/src/index.ts`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/common-dtos/src/index.ts); event table: [`docs/errand-specification.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/errand-specification.md) §5.
+Producers: user-service (`user.registered`), debezium / order-service (`order.*`), and credit-service (`credit.reservation.*`). Event fields: [`packages/common-dtos/src/index.ts`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/common-dtos/src/index.ts); event table: [[Architecture]].
 
 ## Running outside Docker
 
-`docker compose up postgres rabbitmq -d`, then `npm run dev:<name>` (see [[Getting Started]]). Each service's defaults point at `localhost:5432/<its db>` and `localhost:5672/campus` with its own broker account. If a native PostgreSQL or RabbitMQ owns 5432 or 5672, map the containers elsewhere with a Compose override and set `DATABASE_URL` / `RABBITMQ_URL` for the host-run services.
+`docker compose up postgres rabbitmq -d`, then `npm run dev` (or `npm run dev:<name>`, see [[Getting Started]]). Each service's defaults point at `localhost:5432/<its db>` and `localhost:5672/campus` with its own broker account. If a native PostgreSQL or RabbitMQ owns 5432 or 5672, map the containers elsewhere with a Compose override and set `DATABASE_URL` / `RABBITMQ_URL` for the host-run services.
 
 ## Resetting
 
 - `docker compose restart` keeps the data; the seeds re-run and reset the seed accounts and the 21 seeded suppliers.
-- `docker compose down -v` drops the `postgres_data` and `rabbitmq_data` volumes; the next `up` migrates and seeds from scratch.
+- `docker compose down -v` drops the `postgres_data`, `rabbitmq_data` and `debezium_data` volumes; the next `up` migrates and seeds from scratch.
 
-Source of truth: [`docker-compose.yml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docker-compose.yml), [`docs/architecture.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/architecture.md) §5, [`CLAUDE.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/CLAUDE.md) §4.
+Source of truth: [`docker-compose.yml`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docker-compose.yml), [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md), and [[Architecture]].

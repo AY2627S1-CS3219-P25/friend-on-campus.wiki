@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-21
+Scope: Synced with main @ 3fd1921 (PR #153): updated Compose DATABASE_URL to user_svc role, updated test:e2e:api command, and replaced removed docs/security.md link with [[Authentication and Roles]].
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added five more "How it works" subsections: profile and password change, deleting an account, account states, issuing and verifying a token, start-up / seed / shutdown (Mermaid sequence, state and flow diagrams with descriptions), drawn from services/user-service and packages/auth on main @ 6327aac. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
@@ -21,7 +25,7 @@ Author review: <to be completed by ngkhengyang>
 
 Port **8001**, database **`user_db`**, entry `services/user-service/src/index.ts`. Owns registration, login sessions, refresh-token rotation, logout, the authenticated user's profile and password, account deletion, the ADMIN-only user list, status toggle and role toggle, and publishes `user.registered`.
 
-Sources of truth: the code (`src/auth/auth-routes.ts`, `src/users/user-routes.ts`), [`docs/security.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/security.md), [`packages/auth/README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/auth/README.md), DTOs in [`packages/common-dtos/src/index.ts`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/common-dtos/src/index.ts). The former `docs/services/user-service.md`, `services/user-service/docs/api-reference.md` and `docs/api/user-service.yaml` were removed by #113 / #117.
+Sources of truth: the code (`src/auth/auth-routes.ts`, `src/users/user-routes.ts`), [[Authentication and Roles]], [`packages/auth/README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/auth/README.md), DTOs in [`packages/common-dtos/src/index.ts`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/packages/common-dtos/src/index.ts). The former `docs/services/user-service.md`, `services/user-service/docs/api-reference.md` and `docs/api/user-service.yaml` were removed by #113 / #117.
 
 ## How it works
 
@@ -328,7 +332,7 @@ In Docker the container runs `prisma migrate deploy`, then the seed, then `exec 
 | Variable | Used for | Default |
 |---|---|---|
 | `PORT` | HTTP port | `8001` |
-| `DATABASE_URL` | Prisma connection (read by the Prisma schema) | Compose: `postgresql://postgres:postgres@postgres:5432/user_db` |
+| `DATABASE_URL` | Prisma connection (read by the Prisma schema) | Compose: `postgresql://user_svc:user-svc-dev@postgres:5432/user_db` |
 | `JWT_PRIVATE_KEY` | Ed25519 access-token signing | required |
 | `JWT_PUBLIC_KEY` | local access-token verification | required |
 | `JWT_ISSUER` | `iss` claim | `friend-on-campus-user-service` |
@@ -447,7 +451,7 @@ Diagram: [[Data Model]].
 |---|---|---|
 | Unit, 124 tests (2026-10-18) | `npm run test:unit --workspace=@campus-errand/user-service` | `app`, `auth-module`, `outbox`, `password`, `publisher`, `tokens` (incl. the `username` claim), `user-module`, `validation`; in-memory repositories |
 | Integration | `npm run test:integration --workspace=@campus-errand/user-service` | `admin-guard.integration.test.ts` against PostgreSQL: concurrent admin removal, last enabled admin, self-deletion session cleanup, refresh refused when disabled |
-| D2 E2E | `npm run test:d2` | Scenarios 1–4 |
+| D2 E2E | `npm run test:e2e:api` | Scenarios 1–4 |
 | API UAT | `node scripts/uat/uat-d2-api.mjs` | H1–H2, R1–R5, L1–L10, P1–P9, A0–A11 |
 | Postman | `tests/postman/` | folders 1–3 |
 

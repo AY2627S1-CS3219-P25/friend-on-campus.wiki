@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Google Antigravity Agent, date: 2026-10-21
+Scope: Replaced removed docs/README.md sidebar link with main repository README.md link.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Added the Order, Credit and Notification Service pages under Services; Mock Services labelled historical.
 Author review: <to be completed by Reallyeasy1>
@@ -46,4 +50,4 @@ Author review: <to be completed by Reallyeasy1>
 - [[Roadmap]]
 - [[Team Conventions]]
 
-[Repository docs](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/README.md)
+[Repository README](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md)

@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
+Scope: Synced with main @ 3fd1921 (PR #153) after consolidating docs/errand-specification.md into the Wiki: updated for the Approach B2 asynchronous reservation saga (order.reservation.requested consumed from quorum queue credit-service.events, credit.reservation.succeeded / credit.reservation.failed emitted via credit_outbox_events polling relay, synchronous POST /api/credits/escrow/reserve removed), @campus-errand/messaging quorum queue consumer with x-delivery-count, and removed broken links to deleted docs/ files.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added five more "How it works" subsections: reserving escrow over HTTP, welcome grant from user.registered, refund on cancel or expiry, reading a wallet and the ledger, start-up / readiness / shutdown (Mermaid sequence diagrams with descriptions), drawn from services/credit-service on main @ 6327aac. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
@@ -15,38 +19,38 @@ Author review: <to be completed by huangjiaxi1111>
 
 # Credit Service
 
-Port **8004**, database **`credit_db`**, entry `services/credit-service/src/index.ts`. Owns wallets (available, escrow, total earned), the ledger, the welcome grant and the escrow of every order: reserve over HTTP when an order is created, settle to the courier on `order.completed`, refund on `order.cancelled` / `order.expired`. Built in PR #91.
+Port **8004**, database **`credit_db`**, entry `services/credit-service/src/index.ts`. Owns wallets (available, escrow, total earned), the ledger, the welcome grant and the escrow of every order: reserves escrow asynchronously on `order.reservation.requested` (emitting `credit.reservation.succeeded` or `credit.reservation.failed` via `credit_outbox_events`), settles to the courier on `order.completed`, and refunds on `order.cancelled` / `order.expired`. Built in PR #91; asynchronous reservation saga and `credit_outbox_events` added in PR #147–#153.
 
-Repository specification: [`docs/errand-specification.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/errand-specification.md) (credit economy and escrow model).
+See also: [[Architecture]], [[Order Service]], [[Data Model]].
 
 ## How it works
 
-Diagrams drawn from the code on main @ 6327aac (service code unchanged since 7f2d972).
+Diagrams drawn from the code on main @ 3fd1921.
 
 ### Components
 
 ```mermaid
 flowchart LR
-  OS["order-service"] -->|"POST /api/credits/escrow/reserve<br/>(no token, issue #42)"| R["credits/routes.ts"]
-  APP["student app"] -->|"GET /wallet, GET /ledger<br/>(Bearer token)"| R
+  APP["student app"] -->|"GET /wallet, GET /ledger<br/>(Bearer token)"| R["credits/routes.ts"]
   R --> SVC["credits/service.ts<br/>reserve, settle, refund, initializeWallet"]
-  MQ{{"campus.events"}} -->|"user.registered, order.completed,<br/>order.cancelled, order.expired"| Q["credit-service.events"]
-  Q --> CONS["messaging/rabbitmq.ts<br/>prefetch 1, manual ack"]
+  MQ{{"campus.events"}} -->|"user.registered, order.reservation.requested,<br/>order.completed, order.cancelled, order.expired"| Q["credit-service.events<br/>(quorum queue)"]
+  Q --> CONS["messaging/rabbitmq.ts<br/>@campus-errand/messaging"]
   CONS --> EV["credits/events.ts<br/>parse, validate, SHA-256 fingerprint"]
   EV --> SVC
   SVC --> STORE["credits/store.ts<br/>Serializable transaction,<br/>retried on P2034 / P2002"]
-  STORE --> DB[("credit_db")]
-  CONS -->|"transient failure"| RQ["credit-service.events.retry<br/>1 s delay, 5 retries"] --> Q
-  CONS -->|"permanent failure or retry limit"| DLQ["credit-service.events.dlq<br/>via campus.events.dlx"]
+  STORE --> DB[("credit_db<br/>wallets, escrows, outbox")]
+  RELAY["messaging/outbox.ts<br/>poll every 1 s, batch 20"] --> DB
+  RELAY -->|"credit.reservation.*"| MQ
+  CONS -->|"transient: sleep 1 s, REQUEUE<br/>permanent or > 5 deliveries: DROP"| DLQ["credit-service.events.dlq<br/>via campus.events.dlx"]
 ```
 
-Two entry points reach the same service functions: the HTTP router (wallet and ledger reads with a token, the escrow reserve without one) and the RabbitMQ consumer (the four bound events). Everything that changes a balance goes through `store.transaction`, a `Serializable` Prisma transaction; the service publishes nothing to the broker.
+HTTP routes expose only authenticated reads (`GET /api/credits/wallet`, `GET /api/credits/ledger`); the legacy synchronous `POST /api/credits/escrow/reserve` endpoint was removed (`403` at the gateway, `404` on the service). Everything that changes a balance arrives via the `credit-service.events` quorum queue and runs inside `store.transaction` (`Serializable` Prisma transaction). Reservation outcomes (`credit.reservation.succeeded` and `credit.reservation.failed`) are written to `credit_outbox_events` in the same transaction and published to `campus.events` by `messaging/outbox.ts`.
 
 ### Escrow states
 
 ```mermaid
 stateDiagram-v2
-  [*] --> RESERVED : HTTP reserve at order creation
+  [*] --> RESERVED : order.reservation.requested (writes credit.reservation.succeeded to outbox)
   RESERVED --> SETTLED : order.completed
   RESERVED --> REFUNDED : order.cancelled or order.expired
   SETTLED --> [*]
@@ -54,8 +58,8 @@ stateDiagram-v2
   note right of RESERVED
     requester available minus amount,
     escrow plus amount; ledger ESCROW_HOLD.
-    An identical reserve replay returns the
-    wallet unchanged, even after settle or refund.
+    Insufficient funds writes credit.reservation.failed
+    to credit_outbox_events without creating an escrow row.
   end note
   note right of SETTLED
     requester escrow minus amount; courier
@@ -87,7 +91,7 @@ flowchart LR
     CAV["available_credits"]
     CE["total_earned_credits"]
   end
-  AV -->|"reserve: amount"| ES
+  AV -->|"reserve on order.reservation.requested: amount"| ES
   ES -->|"settle on order.completed: amount"| CAV
   ES -.->|"settle also adds amount"| CE
   ES -->|"refund on order.cancelled / order.expired: amount"| AV
@@ -99,15 +103,15 @@ Every move is a conditional `updateMany` with a floor (`available_credits >= amo
 
 ```mermaid
 sequenceDiagram
-  participant MQ as credit-service.events
-  participant C as consumer (messaging/rabbitmq.ts)
+  participant MQ as credit-service.events (quorum queue)
+  participant C as consumer (@campus-errand/messaging)
   participant E as credits/events.ts
   participant S as credits/service.ts
   participant DB as credit_db
-  MQ->>C: order.completed (prefetch 1)
+  MQ->>C: order.completed (or order.reservation.requested, etc.)
   C->>E: parseCreditEvent: JSON object, eventType = routing key, UUIDs, ISO-8601 UTC timestamp, integer amounts
   E->>E: fingerprint = SHA-256 of the validated event
-  E->>S: applyEvent(identity, settle command)
+  E->>S: applyEvent(identity, command)
   S->>DB: BEGIN (Serializable, maxWait 5 s, timeout 10 s)
   S->>DB: SELECT processed_credit_events WHERE event_id
   alt already processed with the same fingerprint
@@ -116,9 +120,7 @@ sequenceDiagram
     S-->>C: CreditConflict (permanent)
   else first time
     S->>DB: INSERT processed_credit_events (event_id, event_type, fingerprint)
-    S->>DB: UPDATE credit_escrows RESERVED to SETTLED, courier_id
-    S->>DB: UPDATE credit_wallets (requester escrow, courier available and earned)
-    S->>DB: INSERT credit_transactions ESCROW_RELEASE
+    S->>DB: apply balance / escrow / outbox changes
     S->>DB: COMMIT
     note over S,DB: P2034 (serialization failure) or P2002 (unique violation): the whole transaction is rerun, up to 9 retries, 5 ms x attempt
   end
@@ -129,217 +131,40 @@ The dedupe row is written in the same transaction as the balance change, so "pro
 
 ### What happens when a handler fails
 
-```mermaid
-flowchart TD
-  H["handler throws"] --> K{"classifyCreditFailure"}
-  K -- "InvalidCreditEvent or CreditConflict,<br/>Prisma P2000, P2003, P2004, P2005,<br/>P2006, P2007, P2011, P2020" --> PERM["permanent"]
-  K -- "anything else" --> TR["transient"]
-  TR --> LIM{"retry count below 5?"}
-  LIM -- yes --> RQ["publish to credit-service.events.retry<br/>headers: retry count + 1,<br/>not-before = now + 1 s"]
-  LIM -- no --> DLX
-  PERM --> DLX["publish to campus.events.dlx<br/>routed to credit-service.events.dlq"]
-  RQ --> W["retry worker waits until not-before"]
-  W --> MAIN["republish through the default exchange<br/>to credit-service.events only"]
-  MAIN --> ACK2["ack the retry copy"]
-  DLX --> ACK["ack the original<br/>(only after the forward is confirmed)"]
-  RQ --> ACK
-```
+`credit-service.events` is a RabbitMQ **Quorum Queue** (`x-queue-type: quorum`) consumed via `@campus-errand/messaging`:
+- `classifyCreditFailure` classifies `InvalidCreditEvent`, `CreditConflict`, and Prisma constraint/value errors (`P2000, P2003, P2004, P2005, P2006, P2007, P2011, P2020`) as **permanent**, and anything else as **transient**.
+- On a **transient** error while `x-delivery-count <= CREDIT_RETRY_LIMIT` (5), the consumer sleeps `CREDIT_RETRY_DELAY_MS` (1 s) and returns `ConsumerStatus.REQUEUE`.
+- On a **permanent** error or when `x-delivery-count > 5`, the consumer returns `ConsumerStatus.DROP`, which routes the message through `campus.events.dlx` into `credit-service.events.dlq`.
 
-The retry queue is a plain durable queue with its own consumer that sleeps until the `not-before` header, then forwards the message with publisher confirms. The original is acknowledged only after the forward is confirmed, so a crash in between leaves the message in the main queue to be redelivered rather than lost. A broker or channel error anywhere makes the process exit with code 1 and Compose restarts it.
-
-### Reserving escrow over HTTP
-
-```mermaid
-sequenceDiagram
-  participant OS as order-service
-  participant R as credits/routes.ts
-  participant S as credits/service.ts reserve
-  participant DB as credit_db
-  OS->>R: POST /api/credits/escrow/reserve {orderId, requesterId, amount} (no token)
-  R->>R: escrowRequest: JSON object, requesterId and orderId are UUIDs (lower-cased), amount an integer 1 to 2147483647
-  alt the body fails validation
-    R-->>OS: 400 { success false, error }
-  else valid
-    R->>S: credits.reserve(body)
-    S->>DB: BEGIN (Serializable, maxWait 5 s, timeout 10 s)
-    S->>DB: SELECT credit_escrows WHERE order_id
-    alt a row already exists for this orderId
-      alt same requester and amount
-        S->>DB: SELECT credit_wallets WHERE user_id
-        S-->>R: the wallet as it is now, nothing written, whatever the escrow state
-        R-->>OS: 200 wallet, Escrow reserved successfully
-      else different requester or amount
-        S-->>R: CreditConflict
-        R-->>OS: 409 Order reservation requester or amount conflicts
-      end
-    else first reserve for this order
-      S->>DB: initializeWallet: SELECT credit_wallets and credit_grants WHERE user_id
-      opt neither exists yet
-        S->>DB: INSERT credit_wallets (100 available, skipDuplicates), INSERT credit_grants (100), INSERT credit_transactions WELCOME_GRANT
-      end
-      S->>DB: INSERT credit_escrows (state RESERVED)
-      S->>DB: UPDATE credit_wallets SET available minus amount, escrow plus amount WHERE user_id AND available_credits at least amount
-      alt 0 rows updated (not enough available credits)
-        S-->>R: CreditError, the transaction rolls back (the escrow row and any new wallet are discarded)
-        R-->>OS: 400 Insufficient available credits for escrow hold
-      else 1 row updated
-        S->>DB: INSERT credit_transactions ESCROW_HOLD, COMMIT
-        S-->>R: wallet
-        R-->>OS: 200 wallet, Escrow reserved successfully
-      end
-    end
-  end
-  note over S,DB: P2034 or P2002 at any point: the whole transaction is rerun, up to 9 retries, 5 ms x attempt
-```
-
-The route (`credits/routes.ts`, `escrowRequest`) only checks shapes: a JSON object, two UUIDs and an integer amount; everything else happens inside one `store.transaction` call in `credits/service.ts` (`reserve`). The order of operations inside it matters: the existing-escrow check comes first, so a replay of the same reserve (same `orderId`, `requesterId`, `amount`) is answered from the current wallet without touching balances even when the escrow has since been settled or refunded. Only a first reserve creates the wallet on demand through `initializeWallet` (a wallet without a `credit_grants` row, or a grant without a wallet, is a `CreditConflict` 409), inserts the `RESERVED` row and then moves the credits with the conditional `changeBalance` update. The escrow row is inserted before the balance check, so an insufficient-funds answer relies on the transaction rolling back, which it does because the `CreditError` propagates out of `prisma.$transaction`.
-
-A `CreditError` becomes `{ success: false, error }` with its own status through `handleCreditError`; any other exception (for example the transaction retries exhausted) reaches the app-level handler in `app.ts` and is answered 500 `Credit operation failed`. The route has no authentication (issue #42); the body's `requesterId` is trusted as sent.
-
-### Welcome grant from user.registered
+### Asynchronous escrow reservation from `order.reservation.requested`
 
 ```mermaid
 sequenceDiagram
   participant Q as credit-service.events
-  participant C as consumer (messaging/rabbitmq.ts)
-  participant E as credits/events.ts
   participant S as credits/service.ts
   participant DB as credit_db
-  Q->>C: user.registered {eventId, timestamp, userId, email, initialGrant}
-  C->>E: parseCreditEvent: JSON object, eventType equals the routing key, eventId and userId UUIDs, UTC ISO-8601 timestamp, email well-formed and at most 254 characters, initialGrant an integer 1 to 2147483647
-  E->>S: applyEvent({eventId, eventType, fingerprint = SHA-256 of the validated event}, register command)
-  S->>DB: BEGIN (Serializable)
-  S->>DB: SELECT processed_credit_events WHERE event_id
-  alt seen before with the same fingerprint and type
-    S-->>C: return, nothing written (redelivery)
-  else seen before with different content
-    S-->>C: CreditConflict Event ID was reused with different content
-  else first time
-    S->>DB: INSERT processed_credit_events (event_id, event_type, fingerprint)
-    S->>DB: initializeWallet: SELECT credit_wallets and credit_grants WHERE user_id
-    alt no wallet and no grant
-      S->>DB: INSERT credit_wallets (initialGrant available), INSERT credit_grants (initialGrant), INSERT credit_transactions WELCOME_GRANT Initial credit allocation, COMMIT
-      S-->>C: done
-    else a grant row with the same amount and a wallet (already created on demand by an earlier reserve or settle)
-      S->>DB: COMMIT (only the dedupe row), the wallet is left as it is
-      S-->>C: done
-    else the grant amount differs, a grant without a wallet, or a wallet without a grant
-      S-->>C: CreditConflict, the transaction rolls back
-    end
+  participant R as messaging/outbox.ts
+  participant MQ as campus.events
+  Q->>S: order.reservation.requested {eventId, orderId, requesterId, rewardCredits}
+  S->>DB: BEGIN (Serializable), dedupe check on processed_credit_events, INSERT dedupe row
+  S->>DB: initializeWallet if missing (100 credits)
+  alt sufficient available_credits
+    S->>DB: INSERT credit_escrows (RESERVED), UPDATE credit_wallets (available - amount, escrow + amount), INSERT credit_transactions (ESCROW_HOLD)
+    S->>DB: INSERT credit_outbox_events (credit.reservation.succeeded, PENDING), COMMIT
+  else insufficient credits or reservation conflict
+    S->>DB: INSERT credit_outbox_events (credit.reservation.failed { reason }, PENDING), COMMIT
   end
-  alt the handler returned
-    C->>Q: ack
-  else InvalidCreditEvent or CreditConflict (permanent)
-    C->>Q: publish the message to campus.events.dlx (routed to credit-service.events.dlq) with x-credit-failure headers, wait for the confirm, then ack
-  end
+  S-)R: outboxRelay.trigger()
+  R->>MQ: publish credit.reservation.succeeded or credit.reservation.failed
+  R->>DB: UPDATE credit_outbox_events SET status = DELIVERED
 ```
-
-`createCreditEventHandler` turns a `user.registered` event into a `register` command and `applyEvent` runs it behind the same dedupe check as every other event (see "Consuming an event" above). `initializeWallet` is the function the HTTP reserve and the settle path also call, with one difference: here `initialGrant` comes from the event, there it is left undefined and defaults to 100. The `credit_grants` row is the marker that a wallet was initialised: a wallet that already exists with a matching grant (the User Service's event arriving after the user's first order reserved escrow) is a no-op, while a wallet whose grant amount differs from the event's `initialGrant` is a `CreditConflict`, which `classifyCreditFailure` treats as permanent, so the message goes to the dead-letter queue rather than the retry queue. The event's `email` is validated but not stored.
 
 ### Refund on cancel or expiry
 
-```mermaid
-sequenceDiagram
-  participant Q as credit-service.events
-  participant C as consumer
-  participant S as credits/service.ts
-  participant DB as credit_db
-  participant DLQ as credit-service.events.dlq
-  Q->>C: order.cancelled or order.expired {eventId, orderId, requesterId, rewardCredits}
-  C->>S: applyEvent(identity, refund command) after parse and fingerprint
-  S->>DB: BEGIN (Serializable), dedupe check on processed_credit_events, INSERT the dedupe row
-  S->>DB: SELECT credit_escrows WHERE order_id
-  alt no row, or the requester or amount differ from the event
-    S-->>C: CreditConflict (No reservation exists for this order, or Order reservation requester or amount conflicts)
-  else state SETTLED
-    S-->>C: CreditConflict Order was already settled
-  else state REFUNDED
-    S->>DB: COMMIT (only the dedupe row), wallet unchanged
-    S-->>C: done
-  else state RESERVED
-    S->>DB: UPDATE credit_escrows SET state = REFUNDED WHERE order_id AND state = RESERVED
-    S->>DB: UPDATE credit_wallets SET available plus amount, escrow minus amount WHERE user_id AND escrow_credits at least amount
-    alt either update matched 0 rows
-      S-->>C: CreditConflict (Escrow transition conflicts, or Reserved balance does not match escrow)
-    else both matched 1 row
-      S->>DB: INSERT credit_transactions ESCROW_REFUND (to the requester, Escrow refund for cancelled/expired order), COMMIT
-      S-->>C: done
-    end
-  end
-  alt the handler returned
-    C->>Q: ack
-  else CreditConflict
-    C->>C: classifyCreditFailure: permanent, log eventId, eventType, failureCategory, reason
-    C->>DLQ: publish the original message with x-credit-failure headers through campus.events.dlx, wait for the confirm
-    C->>Q: ack the original
-  end
-```
-
-`order.cancelled` and `order.expired` are handled identically: `createCreditEventHandler` builds a `refund` command from `orderId`, `requesterId` and `rewardCredits`, and `refund` in `credits/service.ts` runs the mirror image of settle. `matchingEscrow` is the guard shared with settle: the escrow row must exist and carry the same requester and amount as the event. An already `REFUNDED` row (the same order cancelled and then swept as expired, or a second copy of the event with a new `eventId`) returns the wallet without writing; an already `SETTLED` row is a conflict, because credits paid to a courier cannot be given back to the requester. The ledger row for a refund has no `fromUserId`: it is written as credits arriving at the requester, with the `orderId` as the link to the hold it reverses.
-
-### Reading a wallet and the ledger
-
-```mermaid
-sequenceDiagram
-  actor U as Student app
-  participant R as credits/routes.ts
-  participant S as credits/service.ts
-  participant DB as credit_db
-  U->>R: GET /api/credits/wallet (Bearer access token)
-  R->>R: authMiddleware verifies the token, userId = the sub claim (must be a UUID)
-  alt no or invalid token
-    R-->>U: 401 MISSING_TOKEN, INVALID_TOKEN or TOKEN_EXPIRED
-  else token ok
-    R->>S: getWallet(userId)
-    S->>DB: SELECT credit_wallets WHERE user_id
-    alt no row (no user.registered consumed yet and no reserve or settle for this user)
-      S-->>R: CreditError 404
-      R-->>U: 404 Wallet not found
-    else row found
-      R-->>U: 200 { success, data: CreditWalletDTO }
-    end
-  end
-  U->>R: GET /api/credits/ledger (Bearer access token)
-  R->>S: getLedger(userId)
-  S->>DB: SELECT credit_transactions WHERE from_user_id = userId OR to_user_id = userId ORDER BY created_at DESC, id DESC
-  R-->>U: 200 { success, data: CreditTransactionDTO[] } (an empty array when there is none, never 404)
-```
-
-Both reads take the user id from the verified token only; there is no way to ask for another user's wallet. `getWallet` is the one read that can 404: a freshly registered user whose `user.registered` event has not been consumed yet has no row. `getLedger` is a plain query (`findTransactions` in `credits/store.ts`): rows where the caller is the sender or the receiver, newest first with `id` as the tie-breaker, mapped to the DTO (`description` becomes `undefined` when null, and an unknown stored `transactionType` throws rather than being passed on). Neither read opens a transaction.
-
-### Start-up, readiness and shutdown
-
-```mermaid
-sequenceDiagram
-  participant P as process (index.ts)
-  participant DB as credit_db
-  participant MQ as RabbitMQ
-  participant H as HTTP (app.ts)
-  P->>P: authMiddleware(config.auth): fails at once without a JWT_PUBLIC_KEY
-  P->>DB: prisma.$connect, then findFirst on all five tables (migrations deployed?)
-  P->>MQ: connect (5 s timeout), three channels: consume, retry, confirm publisher
-  P->>MQ: assert campus.events (topic), credit-service.events.retry (direct), campus.events.dlx (direct), the three durable queues
-  P->>MQ: bind the main queue to user.registered, order.completed, order.cancelled, order.expired, the retry and dead-letter queues to their exchanges, prefetch 1 on both consumer channels
-  P->>MQ: consume credit-service.events and credit-service.events.retry (manual ack), ready = true
-  P->>H: createApp, listen on PORT 8004
-  note over P,H: /ready answers 200 only while not stopping, the consumer is ready (connected and not blocked) and SELECT 1 succeeds, else 503
-  alt any start-up step throws
-    P->>P: log Startup failed, shutdown(true), exit code 1
-  end
-  alt connection or channel error or close, or the broker cancels a consumer
-    MQ-->>P: fatal: ready = false, log RabbitMQ consumer unavailable, shutdown(true)
-  end
-  alt SIGINT or SIGTERM
-    P->>H: server.close (stop accepting, let open requests finish)
-    P->>MQ: cancel both consumers, wait for in-flight handlers, close the channels and the connection (unacked messages return to the queue)
-    P->>DB: prisma.$disconnect
-    P->>P: exit (code 1 only when shutdown was triggered by a failure)
-  end
-```
-
-`main` in `index.ts` builds the token middleware first, so a missing or malformed public key stops the process before any connection is opened. The five `findFirst` calls are the migration check: a missing table throws and the service never starts listening. The broker set-up lives in `startRabbitConsumer` (`messaging/rabbitmq.ts`), which declares every exchange and queue it uses with `assert*` calls (idempotent against the definitions imported at broker boot) and only reports `isReady()` once both consumers are registered. A broker `blocked` notification flips readiness to false without stopping anything; `unblocked` restores it.
-
-There is no reconnect logic: a connection or channel `error` or `close`, or a consumer cancelled by the broker, calls `onFatal`, which logs and starts `shutdown(true)`. `shutdown` runs once: it stops the HTTP listener, closes the consumer (cancelling the consumer tags first so no new deliveries arrive, then awaiting the handlers still running, which ack or forward their message before the channels close), waits for the HTTP server, disconnects Prisma and lets the process exit with code 1 when a failure triggered it; Compose's `restart: unless-stopped` brings it back.
+When `order.cancelled` or `order.expired` arrives, `refund` checks `credit_escrows` for `orderId`:
+- If no escrow row exists (for example, an order cancelled before reservation or after a rejected reservation), or if the row is already `REFUNDED`, the consumer records the dedupe row and commits without changing balances.
+- If the row is `RESERVED`, it updates `state = 'REFUNDED'`, moves `rewardCredits` from `escrow_credits` back to `available_credits`, and writes an `ESCROW_REFUND` transaction.
+- If the row is already `SETTLED`, it throws `CreditConflict` (dead-lettered).
 
 ## Run
 
@@ -357,17 +182,17 @@ In Docker the container start command runs `prisma migrate deploy`, then the see
 | Variable | Used for | Default |
 |---|---|---|
 | `PORT` | HTTP port | `8004` |
-| `DATABASE_URL` | Prisma connection | `postgresql://postgres:postgres@localhost:5432/credit_db` (Compose: `…@postgres:5432/credit_db`) |
+| `DATABASE_URL` | Prisma connection | `postgresql://postgres:postgres@localhost:5432/credit_db` (Compose: `postgresql://credit_svc:credit-svc-dev@postgres:5432/credit_db`) |
 | `USER_SERVICE_URL` | seed only: log in as the seeded users to read their ids | `http://localhost:8001` (Compose: `http://user-service:8001`) |
 | `JWT_PUBLIC_KEY` | access-token verification | required; start-up fails without it |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | required `iss` / `aud` | `friend-on-campus-user-service`, `friend-on-campus-services` |
-| `RABBITMQ_URL` | consumer connection | `amqp://credit_service:credit-service-dev@localhost:5672/campus` (Compose: `…@rabbitmq:5672/campus`) |
-| `CREDIT_EXCHANGE` | exchange bound to | `campus.events` |
-| `CREDIT_QUEUE` | main queue | `credit-service.events` |
-| `CREDIT_RETRY_EXCHANGE`, `CREDIT_RETRY_QUEUE` | delayed retry | `credit-service.events.retry` |
+| `RABBITMQ_URL` | consumer and outbox publisher connection | `amqp://credit_service:credit-service-dev@localhost:5672/campus` (Compose: `…@rabbitmq:5672/campus`) |
+| `CREDIT_EXCHANGE` | exchange bound to / published to | `campus.events` |
+| `CREDIT_QUEUE` | quorum queue | `credit-service.events` |
 | `CREDIT_DLX`, `CREDIT_DLQ` | dead letter | `campus.events.dlx`, `credit-service.events.dlq` |
-| `CREDIT_RETRY_DELAY_MS` | delay before a retry | `1000` |
-| `CREDIT_RETRY_LIMIT` | retries before dead-lettering | `5` |
+| `CREDIT_RETRY_DELAY_MS` | delay before requeue | `1000` |
+| `CREDIT_RETRY_LIMIT` | max delivery attempts before dead-lettering | `5` |
+| `CREDIT_OUTBOX_RELAY_INTERVAL_MS`, `CREDIT_OUTBOX_BATCH_SIZE` | outbox relay poll interval and batch size | `1000`, `20` |
 
 ## API (mounted at `/api/credits`)
 
@@ -375,66 +200,27 @@ In Docker the container start command runs `prisma migrate deploy`, then the see
 |---|---|---|---|---|
 | `GET /wallet` | access token; the wallet of the token's `userId` | — | 200 `{ success, data: CreditWalletDTO }` | 401; 404 `Wallet not found` |
 | `GET /ledger` | access token | — | 200 `{ data: CreditTransactionDTO[] }`, rows where the caller is sender or receiver, newest first | 401 |
-| `POST /escrow/reserve` | none (service-to-service; called by the Order Service; also routed by the gateway, issue #42) | `{ orderId, requesterId, amount }` | 200 `{ data: CreditWalletDTO, message: "Escrow reserved successfully" }` | 400 bad UUID / amount, insufficient available credits; 409 same `orderId` with a different requester or amount |
 
-`orderId` and `requesterId` must be UUIDs; `amount` an integer 1–2147483647. There are no HTTP routes for settle or refund.
-
-Wallet (`CreditWalletDTO`):
-
-```json
-{ "success": true, "data": { "userId": "95a7…", "availableCredits": 90, "escrowCredits": 10, "totalEarnedCredits": 0, "updatedAt": "2026-10-18T10:00:00.000Z" } }
-```
-
-Ledger entry (`CreditTransactionDTO`):
-
-```json
-{ "id": "…", "transactionCode": "TX-9f2c…", "fromUserId": "95a7…", "toUserId": null, "orderId": "0b8e…",
-  "amount": 10, "transactionType": "ESCROW_HOLD", "description": "Escrow hold for order 0b8e…", "createdAt": "2026-10-18T10:00:00.000Z" }
-```
+There are no HTTP routes for escrow reserve, settle, or refund (`POST /api/credits/escrow/reserve` returns `403` at the gateway and `404` on the service).
 
 `GET /health` (process up) and `GET /ready` (consumer connected and database answers).
 
-## Events consumed
+## Events consumed and published
 
-Queue `credit-service.events`, bound to `campus.events`. Topology, retry and dead-letter mechanics: [[Architecture]].
+Quorum queue `credit-service.events`, bound to `campus.events`. Topology, retry and dead-letter mechanics: [[Architecture]].
 
-| Routing key | Fields read | Action |
-|---|---|---|
-| `user.registered` | `userId`, `email`, `initialGrant` | Create the wallet with `initialGrant` available and a `WELCOME_GRANT` ledger row (100 from the User Service) |
-| `order.completed` | `orderId`, `requesterId`, `courierId`, `rewardCredits` | Settle: requester escrow − amount; courier available + amount and total earned + amount; `ESCROW_RELEASE` |
-| `order.cancelled`, `order.expired` | `orderId`, `requesterId`, `rewardCredits` | Refund: requester escrow − amount, available + amount; `ESCROW_REFUND` |
-
-Validation before any write: valid JSON object; `eventType` equals the routing key; `eventId` and ids are UUIDs; `timestamp` is ISO-8601 UTC (`…Z`, optional milliseconds); amounts integers 1–2147483647; `email` well-formed, ≤ 254. The service publishes nothing to `campus.events`.
-
-## Behaviour
-
-### Escrow rules
-
-| Operation | Precondition | Effect | Repeat |
+| Direction | Routing key | Fields | Action |
 |---|---|---|---|
-| reserve (HTTP) | no escrow row for `orderId`; available ≥ amount | escrow row `RESERVED`; available − amount, escrow + amount; `ESCROW_HOLD` | identical repeat returns the wallet unchanged, even after settle or refund; different requester or amount → 409 |
-| settle (`order.completed`) | escrow row exists with the same requester and amount; not `REFUNDED` | `RESERVED` → `SETTLED` with `courierId`; balances as above | already `SETTLED` with the same courier → no change; another courier → conflict |
-| refund (`order.cancelled` / `order.expired`) | escrow row exists with the same requester and amount; not `SETTLED` | `RESERVED` → `REFUNDED`; balances as above | already `REFUNDED` → no change |
-
-- A wallet that does not exist yet is created on first reserve or settle, with 100 credits, a `credit_grants` row and a `WELCOME_GRANT` ledger row. A wallet without a grant row, or a grant with a different amount, is a conflict.
-- Missing escrow, requester / amount mismatch, settle after refund and refund after settle are conflicts (`CreditConflict`, 409 over HTTP; permanent failure on the queue → dead-letter).
-- Ledger codes are `TX-` + 24 hex characters. Types: `WELCOME_GRANT`, `ESCROW_HOLD`, `ESCROW_RELEASE`, `ESCROW_REFUND`.
-- Balance changes are conditional updates (`available ≥ x`, `escrow ≥ x`); the database also enforces `available_credits ≥ 0`, `escrow_credits ≥ 0`, positive amounts, the three escrow states and `SETTLED` ⇔ `courier_id` present.
-
-### Transactions and idempotency
-
-- Every operation runs in one `Serializable` Prisma transaction (max wait 5 s, timeout 10 s). On `P2034` (serialization failure) or `P2002` (unique violation) the whole transaction is retried, up to 9 retries with 5 ms × attempt backoff.
-- Each consumed event is recorded in `processed_credit_events` (`event_id`, `event_type`, `fingerprint` = SHA-256 of the validated event) in the same transaction as its effect. The same `eventId` with the same fingerprint is skipped; with different content it is a conflict and goes to the dead-letter queue.
-- Failure classes: invalid event and business conflict → permanent; Prisma `P2000, P2003, P2004, P2005, P2006, P2007, P2011, P2020` → permanent; anything else → transient (retried 5 times, 1 s apart, then dead-lettered).
-- A broker or channel failure closes the consumer and exits the process with code 1; Compose restarts it.
-
-### Seed
-
-`src/database/seed.ts` logs in to the User Service as `alice@u.nus.edu`, `bob@u.nus.edu` and `admin@nus.edu.sg` (`Password123!`), reads each user id, logs out, then initialises each wallet once (100 credits). Existing wallets, grants and ledgers are kept.
+| Consumed | `user.registered` | `userId`, `email`, `initialGrant` | Create the wallet with `initialGrant` available and a `WELCOME_GRANT` ledger row (100 from the User Service) |
+| Consumed | `order.reservation.requested` | `orderId`, `orderCode`, `requesterId`, `rewardCredits`, `campusZone`, `expiresAt` | Reserve `rewardCredits` in escrow (`RESERVED` + `ESCROW_HOLD`) and write `credit.reservation.succeeded` to `credit_outbox_events`, or write `credit.reservation.failed` (`reason`) if insufficient credits |
+| Consumed | `order.completed` | `orderId`, `requesterId`, `courierId`, `rewardCredits` | Settle: requester escrow − amount; courier available + amount and total earned + amount; `ESCROW_RELEASE` |
+| Consumed | `order.cancelled`, `order.expired` | `orderId`, `requesterId`, `rewardCredits` | Refund (if `RESERVED`): requester escrow − amount, available + amount; `ESCROW_REFUND` |
+| Published (via `credit_outbox_events`) | `credit.reservation.succeeded` | `orderId`, `requesterId`, `rewardCredits` | Consumed by Order Service to transition `PENDING → OPEN` (or `EXPIRED`) |
+| Published (via `credit_outbox_events`) | `credit.reservation.failed` | `orderId`, `requesterId`, `rewardCredits`, `reason` | Consumed by Order Service to transition `PENDING → REJECTED` |
 
 ## Data
 
-`src/database/prisma/schema.prisma`, migration `20260924050000_init` (one squashed migration; needs an empty `credit_db`).
+`src/database/prisma/schema.prisma`, migrations `20260924050000_init`, `20261019120000_add_credit_outbox_events`.
 
 | Table | Columns | Notes |
 |---|---|---|
@@ -443,6 +229,7 @@ Validation before any write: valid JSON object; `eventType` equals the routing k
 | `credit_grants` | `user_id` uuid PK, `amount` int, `created_at` | one welcome grant per user; CHECK amount > 0 |
 | `credit_escrows` | `order_id` uuid PK, `requester_id`, `courier_id`?, `amount` int, `state` varchar(16), `created_at`, `updated_at` | CHECK state in `RESERVED, SETTLED, REFUNDED`; CHECK `SETTLED` ⇔ courier set |
 | `processed_credit_events` | `event_id` uuid PK, `event_type` varchar(64), `fingerprint` varchar(64), `processed_at` | event dedupe |
+| `credit_outbox_events` | `id` uuid PK, `event_type` varchar(64), `payload` text, `status` varchar(20) default `PENDING`, `retry_count` int, `created_at`, `updated_at` | index on (`status`, `created_at`); polled every 1 s |
 
 Diagram: [[Data Model]].
 
@@ -452,9 +239,9 @@ All need PostgreSQL; the messaging suite also RabbitMQ (the `credit_test` broker
 
 | Command | File | Covers |
 |---|---|---|
-| `test:integration` | `tests/credits.integration.test.ts` | 404 on a missing wallet without writes; JWT validation and wallet / ledger ownership; HTTP reserve, removed settle / refund routes, validation, concurrent create / reserve / settle, rollback on database failure |
-| `test:messaging` | `tests/messaging.integration.test.ts` | Real RabbitMQ: grants, HTTP and event idempotency, concurrency, confirms and returns, DLQ, retries, readiness, durable retry across restart, redelivery after a crash between commit and ack |
-| `test:migration` | `tests/migration.integration.test.ts` | The migration creates five empty tables and enforces the uniqueness and CHECK constraints |
+| `test:integration` | `tests/credits.integration.test.ts` | 404 on a missing wallet without writes; JWT validation and wallet / ledger ownership; reservation, settlement and refund domain rules, removed HTTP mutation routes (404), concurrent create / reserve / settle, rollback on database failure |
+| `test:messaging` | `tests/messaging.integration.test.ts` | Real RabbitMQ quorum queue: grants, `order.reservation.requested` → `credit.reservation.succeeded` / `failed` outbox relay, event idempotency, concurrency, DLQ, retries via `x-delivery-count`, readiness |
+| `test:migration` | `tests/migration.integration.test.ts` | The migrations create all six tables (`credit_wallets`, `credit_transactions`, `credit_grants`, `credit_escrows`, `processed_credit_events`, `credit_outbox_events`) and enforce uniqueness and CHECK constraints |
 | `test:seed` | `tests/seed.integration.test.ts` | Three 100-credit wallets with one grant each; balances and ledger kept on concurrent reruns; session cleanup |
 
 Commands run with `--workspace=@campus-errand/credit-service`. See [[Testing and Evidence]].

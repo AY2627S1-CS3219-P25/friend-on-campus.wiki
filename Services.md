@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
+Scope: Synced route table with main @ 3fd1921 (PR #153): updated POST /api/orders (202 Accepted PENDING), GET /api/orders (requesterId/courierId filters and PENDING/REJECTED visibility), POST /api/orders/:id/pickup (PICKED_UP), and removed POST /api/credits/escrow/reserve (now 403 at gateway / 404 on service).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Rewrote the route table to cover all five services on main @ 7f2d972, each route checked against its router (auth-routes.ts, user-routes.ts, supplierRoutes.ts, order.routes.ts, credits/routes.ts, notifications/routes.ts, ws/hub.ts); removed links to deleted docs/ paths.
 Author review: <to be completed by Reallyeasy1>
@@ -11,9 +15,9 @@ Author review: <to be completed by Reallyeasy1>
 
 # Services
 
-Every route of every service on main @ 7f2d972. Detail per service: [[User Service]], [[Supplier Service]], [[Order Service]], [[Credit Service]], [[Notification Service]]. Gateway mapping: [[Architecture]].
+Every route of every service on main @ 3fd1921. Detail per service: [[User Service]], [[Supplier Service]], [[Order Service]], [[Credit Service]], [[Notification Service]]. Gateway mapping: [[Architecture]].
 
-Auth column: **anonymous** = no token; **student** = any valid access token (role `STUDENT` or `ADMIN`); **admin** = access token with `role: ADMIN`; **service-to-service** = called by another service, no authentication in the code. Through the gateway every path is the same on `http://localhost`.
+Auth column: **anonymous** = no token; **student** = any valid access token (role `STUDENT` or `ADMIN`); **admin** = access token with `role: ADMIN`. Through the gateway every path is the same on `http://localhost`.
 
 | Service | Method | Path | Auth | Purpose |
 |---|---|---|---|---|
@@ -34,29 +38,28 @@ Auth column: **anonymous** = no token; **student** = any valid access token (rol
 | supplier | PUT | `/api/suppliers/:id` | admin | Update any subset of fields |
 | supplier | PATCH | `/api/suppliers/:id/toggle` | admin | Flip `isActive` |
 | supplier | DELETE | `/api/suppliers/:id` | admin | Soft delete; `?permanent=true` removes the row |
-| order :8003 | GET | `/api/orders` | student | List; default `OPEN` and not expired; `status` (`ALL` or a status), `campusZone`, `search`, `page`, `limit` (≤ 100, default 50) |
+| order :8003 | GET | `/api/orders` | student | List; default `OPEN` and not expired; `status` (`ALL` or a status), `campusZone`, `search`, `requesterId`, `courierId`, `page`, `limit` (≤ 100, default 50). `PENDING`/`REJECTED` orders and other users' `requesterId`/`courierId` filters require `ADMIN` or matching caller |
 | order | GET | `/api/orders/user/activity` | student | Caller's `{ requested, delivering, history }` |
-| order | GET | `/api/orders/:id` | student | One order by uuid or `orderCode` |
-| order | POST | `/api/orders` | student | Create: supplier lookup, synchronous escrow reserve, `OPEN` order + `order.created` |
+| order | GET | `/api/orders/:id` | student | One order by uuid or `orderCode` (`PENDING`/`REJECTED` visible only to requester or `ADMIN`) |
+| order | POST | `/api/orders` | student | Create (`202 Accepted`): supplier lookup, inserts `PENDING` order + `order.reservation.requested` outbox event |
 | order | POST | `/api/orders/:id/accept` | student (not the requester) | `OPEN` → `ACCEPTED`; one winner, others 409 |
-| order | POST | `/api/orders/:id/pickup` | student (assigned courier) | `ACCEPTED` → `IN_TRANSIT` |
-| order | POST | `/api/orders/:id/deliver` | student (assigned courier) | `IN_TRANSIT` → `DELIVERED` |
+| order | POST | `/api/orders/:id/pickup` | student (assigned courier) | `ACCEPTED` → `PICKED_UP` (`order.in_transit` emitted) |
+| order | POST | `/api/orders/:id/deliver` | student (assigned courier) | `PICKED_UP` (`IN_TRANSIT`) → `DELIVERED` |
 | order | POST | `/api/orders/:id/complete` | student (requester) | `DELIVERED` → `COMPLETED`; `order.completed` settles the escrow |
 | order | POST | `/api/orders/:id/cancel` | student (requester) | `OPEN` or `ACCEPTED` → `CANCELLED`; `order.cancelled` refunds the escrow |
-| order | POST | `/api/orders/:id/admin/cancel` | admin | Any non-terminal state → `CANCELLED`; needs `reason` |
+| order | POST | `/api/orders/:id/admin/cancel` | admin | Any non-terminal state (`OPEN`, `ACCEPTED`, `PICKED_UP`/`IN_TRANSIT`, `DELIVERED`) → `CANCELLED`; needs `reason` |
 | order | POST | `/api/orders/:id/admin/complete` | admin | `DELIVERED` → `COMPLETED`; needs `reason` |
 | order | POST | `/api/orders/:id/admin/unassign` | admin | `ACCEPTED` → `OPEN`, courier cleared; needs `reason`; publishes no event |
 | credit :8004 | GET | `/api/credits/wallet` | student | Caller's wallet; 404 when none exists |
 | credit | GET | `/api/credits/ledger` | student | Caller's transactions, newest first |
-| credit | POST | `/api/credits/escrow/reserve` | service-to-service | Hold `amount` from the requester's available credits for `orderId`; called by the Order Service; also routed by the gateway (issue #42) |
 | notification :8005 | GET | `/api/notifications` | student | Caller's notifications, newest first; `unread=true`, `page`, `limit` (1–100, default 20); includes `unreadCount` |
 | notification | PATCH | `/api/notifications/:id/read` | student | Mark one of the caller's notifications read |
 | notification | POST | `/api/notifications/read-all` | student | Mark all of the caller's notifications read |
 | notification | WebSocket | `/` (gateway `/ws/`) | student (token in the first `AUTH` frame) | Live `NOTIFICATION` frames for the caller |
-| user, order, credit, notification | GET | `/health`, `/ready` | anonymous | Process up; `/ready` checks the database (and, for credit and notification, the broker consumer) |
+| user, order, credit, notification | GET | `/health`, `/ready` | anonymous | Process up; `/ready` checks the database (and, for order, credit and notification, the broker consumer) |
 | supplier | GET | `/health` | anonymous | Process up |
 
-Credit settle and refund have no HTTP route; they happen only from `order.completed`, `order.cancelled` and `order.expired` events.
+Credit escrow reservation, settlement, and refund have no HTTP routes (`POST /api/credits/escrow/reserve` returns `403` at the gateway and `404` on the Credit Service); they happen only from `order.reservation.requested`, `order.completed`, `order.cancelled` and `order.expired` events.
 
 ## Error shape
 

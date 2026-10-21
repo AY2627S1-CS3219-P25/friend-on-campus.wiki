@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
+Scope: Synced with main @ 3fd1921 (PR #153): noted per-service PostgreSQL roles in 01-init-databases.sql, updated order_db.orders (PENDING/REJECTED/PICKED_UP statuses, rejection_reason column, Debezium CDC on outbox_events), added credit_outbox_events to credit_db, updated shared event count in common-dtos, and removed the broken link to deleted docs/architecture.md.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Added the order_db, credit_db and notification_db schemas and the user_db outbox_events table from each service's schema.prisma and migrations on main @ 7f2d972; replaced the "tables that exist only in the init SQL" section and the links to the removed docs/diagrams files. Transcription of the schemas as built; no design content.
 Author review: <to be completed by Reallyeasy1>
@@ -11,7 +15,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # Data model
 
-One PostgreSQL 16 server, one logical database per service: `user_db`, `supplier_db`, `order_db`, `credit_db`, `notification_db`. `docker/postgres-init/01-init-databases.sql` only creates the five empty databases; every table belongs to one service and is created by that service's Prisma migrations (`services/<name>/src/database/prisma/migrations`), which run with `prisma migrate deploy` on container start. Prisma clients are generated into `src/database/generated` (git-ignored). There are no cross-database foreign keys: user, supplier and order ids held by another service are logical references.
+One PostgreSQL 16 server (`wal_level=logical`), one logical database per service: `user_db`, `supplier_db`, `order_db`, `credit_db`, `notification_db`. `docker/postgres-init/01-init-databases.sql` creates the five empty databases, revokes `PUBLIC` connect privileges, and provisions five dedicated least-privilege roles (`user_svc`, `supplier_svc`, `order_svc`, `credit_svc`, `notification_svc`); every table belongs to one service and is created by that service's Prisma migrations (`services/<name>/src/database/prisma/migrations`), which run with `prisma migrate deploy` on container start. Prisma clients are generated into `src/database/generated` (git-ignored). There are no cross-database foreign keys: user, supplier and order ids held by another service are logical references.
 
 ## `user_db`
 
@@ -110,7 +114,8 @@ erDiagram
     varchar(255) requester_contact_note "nullable"
     varchar(255) courier_contact_note "nullable"
     int reward_credits "CHECK > 0"
-    varchar(30) status "default OPEN"
+    varchar(30) status "default PENDING"
+    text rejection_reason "nullable; set when status = REJECTED"
     timestamptz expires_at
     timestamptz accepted_at "nullable"
     timestamptz picked_up_at "nullable"
@@ -132,7 +137,7 @@ erDiagram
   }
 ```
 
-`status` is a `varchar`, not a database enum; the values written are `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED`.
+`status` is a `varchar`, not a database enum; the values written are `PENDING`, `REJECTED`, `OPEN`, `ACCEPTED`, `PICKED_UP` (`IN_TRANSIT` accepted as backwards-compatible alias), `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED`. `outbox_events` is tailed via PostgreSQL logical decoding (`pgoutput`) by Debezium Server 2.7 (or polled when `ORDER_OUTBOX_RELAY_ENABLED=1`).
 
 | Index | On |
 |---|---|
@@ -142,7 +147,7 @@ erDiagram
 | `orders_courier_id_idx` | `courier_id` |
 | `outbox_events_status_created_at_idx` | `(status, created_at)` |
 
-Migration: `20261007120000_init_order_service`. Seed: two `OPEN` orders when `orders` is empty. See [[Order Service]].
+Migrations: `20261007120000_init_order_service`, `20261019120000_add_order_rejection_reason`. Seed: two `OPEN` orders when `orders` is empty. See [[Order Service]].
 
 ## `credit_db`
 
@@ -191,11 +196,21 @@ erDiagram
     varchar(64) fingerprint "SHA-256 of the validated event"
     timestamptz processed_at
   }
+
+  credit_outbox_events {
+    uuid id PK "the event's eventId"
+    varchar(64) event_type "credit.reservation.succeeded or credit.reservation.failed"
+    text payload "event JSON"
+    varchar(20) status "PENDING, DELIVERED or FAILED"
+    int retry_count "default 0"
+    timestamptz created_at
+    timestamptz updated_at
+  }
 ```
 
-Indexes: the primary keys and the unique `transaction_code` only. CHECK constraints live in the migration SQL, not in `schema.prisma`, including `CHECK ((state = 'SETTLED') = (courier_id IS NOT NULL))` on `credit_escrows`.
+Indexes: the primary keys, the unique `transaction_code`, and `credit_outbox_events_status_created_at_idx` on `(status, created_at)`. CHECK constraints live in the migration SQL, not in `schema.prisma`, including `CHECK ((state = 'SETTLED') = (courier_id IS NOT NULL))` on `credit_escrows`.
 
-Migration: `20260924050000_init` (one squashed migration; requires an empty `credit_db`). Seed: wallets for the three seeded users. See [[Credit Service]].
+Migrations: `20260924050000_init`, `20261019120000_add_credit_outbox_events`. Seed: wallets for the three seeded users. See [[Credit Service]].
 
 ## `notification_db`
 
@@ -225,6 +240,6 @@ Migration: `20261005000000_init`. No seed. See [[Notification Service]].
 
 ## Shared types
 
-`packages/common-dtos` is the contract between services and apps. It holds `UserRole`, `UserDTO`, `JWTPayload`, `SupplierDTO`, `CreateSupplierRequest` / `UpdateSupplierRequest`, `SupplierQueryOptions`, `OrderStatus`, `OrderDTO`, `CreateOrderRequest`, the admin order request bodies, `CreditWalletDTO`, `CreditTransactionDTO`, the escrow request bodies, the eight event types (section 5), `NotificationKind`, `NotificationDTO`, `ApiResponse<T>` and `PaginatedResponse<T>`. Changing it is an interface change: the author decides, then `npm run typecheck` across all workspaces.
+`packages/common-dtos` is the contract between services and apps. It holds `UserRole`, `UserDTO`, `JWTPayload`, `SupplierDTO`, `CreateSupplierRequest` / `UpdateSupplierRequest`, `SupplierQueryOptions`, `OrderStatus`, `OrderDTO`, `CreateOrderRequest`, the admin order request bodies, `CreditWalletDTO`, `CreditTransactionDTO`, the eleven event types (section 5), `NotificationKind`, `NotificationDTO`, `ApiResponse<T>` and `PaginatedResponse<T>`. Changing it is an interface change: the author decides, then `npm run typecheck` across all workspaces.
 
-Repository: [`docs/architecture.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/architecture.md) (section 4, data architecture).
+See [[Architecture]].

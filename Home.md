@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Google Antigravity Agent, date: 2026-10-21
+Scope: Updated source-of-truth references after consolidating the repository docs/ folder into README.md and this Wiki.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Opus 5.5 subagent, Claude Fable 5.1 session), date: 2026-10-18
 Scope: Page index rebuilt for the as-built system (three new service pages, Mock Services marked historical, links to the flattened docs/ files); the eight D2 sub-pages are listed only from [[Milestone D2]], not in the index.
 Author review: <to be completed by Reallyeasy1>
@@ -45,14 +49,6 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 
 ## Where the detail lives
 
-The wiki is a map. The repository's `docs/` folder is the source of truth and is updated in the same change as the code:
-
-- [`docs/README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/README.md) — index of the repository docs
-- [`docs/architecture.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/architecture.md) — component topology, service boundaries, communication patterns, data architecture, containers
-- [`docs/errand-specification.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/errand-specification.md) — errand state machine, credit and escrow model, atomic claiming, domain events
-- [`docs/security.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/security.md) — Ed25519 access tokens, refresh sessions, role-based and resource-level access control, last-administrator guard
-- [`docs/ci.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/docs/ci.md) — the CI workflow and its jobs
-
-The earlier `docs/architecture/overview.md`, `docs/services/`, `docs/diagrams/`, `docs/api/`, `docs/decisions/` and `docs/d2-question-guide.md` were removed by PRs #113 and #117; the D2 material they held is in the [[Milestone D2]] pages.
+This Wiki is the canonical documentation home for system architecture, domain specifications, security models, and milestone presentations. Developer operational commands and quick-start setup live in the main repository's [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md), and executable TypeScript contracts live in [`packages/common-dtos`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/tree/main/packages/common-dtos).
 
 Source documents: [D1](https://docs.google.com/document/d/1pGy36fN4PxwMNIlgRTL3MW0ZTM3tERtG15KpUSY3c3M) (requirements, NFRs, sprint plan) and the [D2 / Sprint 2 plan](https://docs.google.com/document/d/1I8sma-xUGapxvc6mSDyOLj8kihsAhL5erxinlP82pv8).
