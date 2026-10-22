@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-21
+Scope: Refreshed for main @ 3fd1921: the consumer now comes from the shared packages/messaging (rabbitmq-client, quorum queue, native x-delivery-count requeue, no retry queue or retry exchange), the retry diagram and text, the components and start-up diagrams, the configuration table (notification_svc database role, retry variables), the Prisma schema and client paths, and the Run section.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added four more "How it works" subsections: history and marking read over REST, a transient failure and the retry queue, one user with several tabs, start-up and shutdown (Mermaid sequence diagrams with descriptions), drawn from services/notification-service on main @ 6327aac; corrected the socket-states diagram's shutdown edge (hub.close is only called from tests). No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
@@ -15,18 +19,18 @@ Author review: <to be completed by Reallyeasy1>
 
 # Notification Service
 
-Port **8005**, database **`notification_db`**, entry `services/notification-service/src/index.ts`. Consumes order events from RabbitMQ, stores a notification for the requester when a courier accepts, picks up or delivers their errand, pushes it over an authenticated WebSocket, and serves the history over REST. Built in PR #111; courier name in the acceptance text in PR #121.
+Port **8005**, database **`notification_db`** (role `notification_svc`), entry `services/notification-service/src/index.ts`. Consumes order events from RabbitMQ, stores a notification for the requester when a courier accepts, picks up or delivers their errand, pushes it over an authenticated WebSocket, and serves the history over REST. Built in PR #111; courier name in the acceptance text in PR #121; consumer moved to the shared `@campus-errand/messaging` package (quorum queue, native redelivery) in PR #145.
 
 ## How it works
 
-Diagrams drawn from the code on main @ 6327aac (service code unchanged since 7f2d972).
+Diagrams drawn from the code on main @ 3fd1921.
 
 ### Components
 
 ```mermaid
 flowchart LR
-  MQ{{"campus.events"}} -->|"the seven order.* keys"| Q["notification-service.events"]
-  Q --> CONS["messaging/rabbitmq.ts<br/>prefetch 1, manual ack"]
+  MQ{{"campus.events"}} -->|"the seven order.* keys"| Q["notification-service.events<br/>(quorum queue)"]
+  Q --> CONS["@campus-errand/messaging startRabbitConsumer<br/>(rabbitmq-client) prefetch 1, concurrency 1"]
   CONS --> EV["notifications/events.ts<br/>parseOrderEvent, toNotification"]
   EV --> DEL["createDeliver<br/>store first, then push"]
   DEL --> ST["notifications/store.ts"]
@@ -36,11 +40,11 @@ flowchart LR
   APP["student app"] -->|"GET /api/notifications<br/>PATCH /:id/read, POST /read-all<br/>(Bearer token)"| R["notifications/routes.ts"]
   R --> ST
   APP -->|"ws://host/ws/ (gateway)<br/>forwarded to the service root"| HUB
-  CONS -->|"transient failure"| RQ["notification-service.events.retry<br/>2 s delay, 30 retries"] --> Q
-  CONS -->|"invalid event or retry limit"| DLQ["notification-service.events.dlq<br/>via notification-service.events.dlx"]
+  CONS -->|"transient failure: sleep 2 s, nack requeue=true<br/>(x-delivery-count below 30)"| Q
+  CONS -->|"invalid event, or x-delivery-count at 30:<br/>nack requeue=false"| DLQ["notification-service.events.dlq<br/>via notification-service.events.dlx<br/>(the queue's x-dead-letter-exchange)"]
 ```
 
-REST and WebSocket share one HTTP server (`index.ts` attaches a `WebSocketServer` to the Express server). The consumer is the only writer of `notifications`; the REST routes only read and mark rows read, scoped to the token's user.
+REST and WebSocket share one HTTP server (`index.ts` attaches a `WebSocketServer` to the Express server). The consumer is the only writer of `notifications`; the REST routes only read and mark rows read, scoped to the token's user. There is no retry queue or retry exchange any more: redelivery is the quorum queue's own (`x-delivery-count`), see [A transient failure: wait in place and requeue](#a-transient-failure-wait-in-place-and-requeue).
 
 ### From an order event to a notification
 
@@ -62,7 +66,7 @@ flowchart TD
   PUSH --> ACK3["ack"]
 ```
 
-The unique index on `event_id` is the idempotency mechanism: the insert either returns the new row or nothing, and only a returned row is pushed. Because the row is written before the push, a crash between the two loses nothing: the client finds the notification in its next REST fetch. Any error other than validation (database down, for example) is transient and retried 30 times, 2 s apart.
+The unique index on `event_id` is the idempotency mechanism: the insert either returns the new row or nothing, and only a returned row is pushed. Because the row is written before the push, a crash between the two loses nothing: the client finds the notification in its next REST fetch. Any error other than validation (database down, for example) is transient and requeued up to 30 times, 2 s apart.
 
 ### WebSocket session
 
@@ -168,42 +172,34 @@ The router (`createNotificationRouter`) puts `authMiddleware` in front of all th
 
 `markRead` is two statements, not one: the conditional update stamps `read_at` only on an unread row (so a second PATCH keeps the first read time), then `findFirst` by `id` and `user_id` returns the row as it now is. A missing row and another user's row both come back `null` and answer the same 404, and an `:id` that is not a UUID is answered 404 before the store is called. `read-all` returns how many rows the single `updateMany` touched.
 
-### A transient failure and the retry queue
+### A transient failure: wait in place and requeue
 
 ```mermaid
 sequenceDiagram
-  participant Q as notification-service.events
-  participant C as consumer (process)
+  participant Q as notification-service.events (quorum queue)
+  participant C as consumer (packages/messaging startRabbitConsumer)
   participant H as handler (events.ts)
-  participant P as confirmed publisher
-  participant RQ as notification-service.events.retry
-  participant W as retry worker (forwardRetry)
+  participant DLX as notification-service.events.dlx
   participant DLQ as notification-service.events.dlq
-  Q->>C: order.accepted (prefetch 1)
+  Q->>C: order.accepted (prefetch 1, no x-delivery-count header on the first delivery)
   C->>H: parseOrderEvent, toNotification, store.insert
   H--xC: throws (for example the database is down)
   C->>C: classifyNotificationFailure: not InvalidNotificationEvent, so transient
-  alt retry count below NOTIFICATION_RETRY_LIMIT (30)
-    C->>P: publish to exchange notification-service.events.retry, key notification-service.events.retry<br/>headers: x-notification-retry-count = n + 1, x-notification-original-routing-key = order.accepted,<br/>x-notification-not-before = now + 2000 ms, failure category and reason, failed-at
-    P-->>C: publisher confirm (10 s timeout)
-    C->>Q: ack the original (only after the confirm)
-    RQ->>W: the retry copy (its own channel, prefetch 1)
-    W->>W: sleep until x-notification-not-before (at most NOTIFICATION_RETRY_DELAY_MS)
-    W->>P: publish through the default exchange to notification-service.events, headers kept
-    P-->>W: confirm
-    W->>RQ: ack the retry copy
-    Q->>C: the same message again, routing key read from x-notification-original-routing-key
+  alt x-delivery-count below NOTIFICATION_RETRY_LIMIT (30)
+    C->>C: log rabbitmq_consumer_failure (action retry), sleep NOTIFICATION_RETRY_DELAY_MS (2 s) with the prefetch slot still held
+    C->>Q: basic.nack requeue=true (ConsumerStatus.REQUEUE)
+    Q->>C: the same message again, x-delivery-count incremented by the broker
     C->>H: handler runs again
-  else 30 retries used
-    C->>P: publish to notification-service.events.dlx, key notification-service.events.dlq, same headers
-    P-->>C: confirm
-    C->>Q: ack the original
-    P->>DLQ: stored, nothing consumes it
+  else x-delivery-count at or above 30
+    C->>C: log rabbitmq_consumer_failure (action dlq)
+    C->>Q: basic.nack requeue=false (ConsumerStatus.DROP)
+    Q->>DLX: dead-lettered by the queue's x-dead-letter-exchange, routing key notification-service.events.dlq
+    DLX->>DLQ: stored with the broker's x-death header, nothing consumes it
   end
-  note over C,DLQ: InvalidNotificationEvent is permanent and takes the dead-letter branch on the first failure, whatever the count.
+  note over C,DLQ: InvalidNotificationEvent is permanent and takes the DROP branch on the first failure, whatever the count.
 ```
 
-Every failure ends with an `ack` of the original, but only after the copy has been confirmed by the broker, so a crash in the middle leaves the original unacknowledged and RabbitMQ redelivers it. The retry path is two durable queues and a worker rather than a TTL: `forwardRetry` reads the `x-notification-not-before` header, sleeps the remaining time (capped at the configured delay), and republishes through the default exchange with the main queue's name as the routing key, so only this service's queue receives the copy. With the defaults (2 s, 30 retries) a message gets about a minute of retries before it is dead-lettered. `classifyNotificationFailure` knows only two classes: `InvalidNotificationEvent` is permanent and anything else is transient, so a database outage, a Prisma error or a bug in the handler are all retried. The dead-letter queue is declared by the service itself (`notification-service.events.dlx`, not the shared `campus.events.dlx`) and nothing reads from it.
+Since PR #145 the consumer is `startRabbitConsumer` from `packages/messaging/src/index.ts` (built on `rabbitmq-client`), and it never republishes a message. On a transient failure the handler sleeps `retryDelayMs` *inside* the delivery callback, so the single `prefetch: 1` slot stays occupied for those 2 s, then returns `ConsumerStatus.REQUEUE`, which is a `basic.nack` with `requeue=true`. The quorum queue redelivers the message and increments its `x-delivery-count` header; the consumer reads that header on each delivery and compares it with `retryLimit`. With the defaults (2 s, 30) a message gets about a minute of retries before the consumer returns `ConsumerStatus.DROP` (`basic.nack`, `requeue=false`), and the queue's `x-dead-letter-exchange` / `x-dead-letter-routing-key` arguments (set by `queueArguments` when the queue is declared) move it to `notification-service.events.dlq` with the broker's `x-death` headers. `classifyNotificationFailure` knows only two classes: `InvalidNotificationEvent` is permanent and anything else is transient, so a database outage, a Prisma error or a bug in the handler are all retried (the package's third class, `infrastructure`, which retries without a limit, is not used by this service). The dead-letter exchange is declared by the service itself (`notification-service.events.dlx`, a direct exchange, not the shared `campus.events.dlx`) and nothing reads from the queue. The queue is declared without an `x-delivery-limit` argument. A deployment that still holds the classic queues from before PR #145 needs `docker compose down -v` once, because a queue's type cannot be changed in place.
 
 ### One user, several tabs
 
@@ -257,13 +253,11 @@ sequenceDiagram
   end
   N->>N: createApp (REST), http.createServer, WebSocketServer attached to the same server
   N->>N: server.listen(8005) - /health answers UP from here on, /ready answers 503
-  N->>MQ: amqp.connect (5 s timeout)
-  N->>MQ: three channels: consume, retry, confirm (publisher)
-  N->>MQ: assertExchange campus.events (topic), notification-service.events.retry (direct), notification-service.events.dlx (direct)
-  N->>MQ: assertQueue notification-service.events, .retry, .dlq (all durable)
-  N->>MQ: bind the main queue to campus.events for the seven order.* keys,<br/>the retry queue to the retry exchange, the dlq to the dlx
-  N->>MQ: prefetch 1 on the consume and retry channels, start both consumers
-  N->>N: consumerReady = consumer.isReady (true)
+  N->>MQ: rabbitmq-client Connection (5 s connection and acquire timeout)
+  N->>MQ: queueDeclare notification-service.events.dlq (durable)
+  N->>MQ: createConsumer: queue notification-service.events (durable, x-queue-type quorum,<br/>x-dead-letter-exchange notification-service.events.dlx, x-dead-letter-routing-key notification-service.events.dlq),<br/>exchanges campus.events (topic) and notification-service.events.dlx (direct),<br/>bindings: the dlq to the dlx, the main queue to campus.events for the seven order.* keys
+  N->>MQ: prefetch 1, concurrency 1, wait for the consumer's ready event
+  N->>N: consumerReady = consumer.isReady (connection.ready and not closing or failed)
   GW->>N: GET /ready
   N->>DB: SELECT 1 (store.ping)
   N-->>GW: 200 READY when the consumer is ready and the database answers, otherwise 503
@@ -271,35 +265,38 @@ sequenceDiagram
   note over N: SIGTERM: no handler is installed, the process ends at once (init: true forwards the signal).<br/>hub.close (close 1001 to every socket) and consumer.close exist but are not called from index.ts
 ```
 
-`index.ts` wires the pieces in this order: store and hub, the Express app, the shared HTTP server with the `WebSocketServer` on it, `listen`, and only then `startNotificationConsumer`. The public key is read when `authMiddleware` and the socket authenticator are created, so a missing or malformed `JWT_PUBLIC_KEY` stops the process before it listens. Prisma connects lazily on the first query; there is no explicit connect or migration step inside the process, the container command runs `prisma migrate deploy` first. `/health` reports `UP` with `activeWsClients` and `rabbitmq: UP|DOWN` as soon as the server listens, while `/ready` (the Compose healthcheck, every 5 s, 10 retries after a 10 s start period) needs both the consumer flag and a `SELECT 1`.
+`index.ts` wires the pieces in this order: store and hub, the Express app, the shared HTTP server with the `WebSocketServer` on it, `listen`, and only then `startNotificationConsumer` (a thin wrapper that hands the seven routing keys, the event handler and `classifyNotificationFailure` to the package's `startRabbitConsumer`). The public key is read when `authMiddleware` and the socket authenticator are created, so a missing or malformed `JWT_PUBLIC_KEY` stops the process before it listens. The Prisma client is created in `src/database/client.ts` with `config.databaseUrl` and connects lazily on the first query; there is no explicit connect or migration step inside the process, the container command runs `prisma migrate deploy` first. `/health` reports `UP` with `activeWsClients` and `rabbitmq: UP|DOWN` as soon as the server listens, while `/ready` (the Compose healthcheck, every 5 s, 10 retries after a 10 s start period) needs both the consumer flag and a `SELECT 1`.
 
-Shutdown is abrupt as built: `index.ts` installs no signal handler, so a `SIGTERM` from Compose ends the process immediately. In-flight messages are left unacknowledged and redelivered after restart, and open sockets simply drop (clients reconnect with backoff). The hub's `close()` (which would send close code 1001 to every socket and stop the ping timer) and the consumer's `close()` (cancel the consumers, wait for in-flight handlers, close channels and the connection) are implemented but have no caller outside the tests. A broker failure at any time after start-up is fatal: `onFatal` logs and calls `process.exit(1)`, and the container's restart policy brings it back.
+Shutdown is abrupt as built: `index.ts` installs no signal handler, so a `SIGTERM` from Compose ends the process immediately. In-flight messages are left unacknowledged and redelivered after restart, and open sockets simply drop (clients reconnect with backoff). The hub's `close()` (which would send close code 1001 to every socket and stop the ping timer) and the consumer's `close()` (abort a retry sleep in progress, close the consumer and the connection) are implemented but have no caller outside the tests. A broker failure at any time after start-up is fatal: the package's `fatal` handler closes the consumer and calls `onFatal`, which logs and calls `process.exit(1)`, and the container's restart policy brings it back.
 
 ## Run
 
 ```bash
 npm run db:generate --workspace=@campus-errand/notification-service
-npm run db:deploy   --workspace=@campus-errand/notification-service
-npm run dev:notif
+npm run db:deploy   --workspace=@campus-errand/notification-service   # scripts/prisma-migrate.mjs notification deploy
+npm run dev:notif                                                      # or: npm run dev notif
 ```
 
-In Docker the container start command runs `prisma migrate deploy`, then `exec node dist/index.js`; there is no seed. Compose: `restart: unless-stopped`; the healthcheck probes `/ready`.
+`db:migrate` and `db:deploy` go through `scripts/prisma-migrate.mjs`, which loads the root `.env` and takes the database URL from `DATABASE_URL`, else `NOTIFICATION_DATABASE_URL`, else the `notification_svc` default below. In Docker the container start command runs `prisma migrate deploy --schema prisma/schema.prisma`, then `exec node dist/index.js`; there is no seed. Compose: `restart: unless-stopped`; the healthcheck probes `/ready`.
 
 ## Configuration (`src/config.ts`)
 
+`config.ts` loads `.env` from the service folder and then from the repository root; when `DATABASE_URL` is unset it copies `NOTIFICATION_DATABASE_URL` into it.
+
 | Variable | Used for | Default |
 |---|---|---|
-| `PORT` | HTTP and WebSocket port | `8005` |
-| `DATABASE_URL` | Prisma connection | `postgresql://postgres:postgres@localhost:5432/notification_db` (Compose: `…@postgres:5432/notification_db`) |
+| `PORT` (or `NOTIFICATION_SERVICE_PORT`) | HTTP and WebSocket port | `8005` |
+| `DATABASE_URL` (or `NOTIFICATION_DATABASE_URL`) | Prisma connection | `postgresql://notification_svc:notification-service-dev@localhost:5432/notification_db` (Compose: `…@postgres:5432/notification_db`) |
 | `JWT_PUBLIC_KEY` | access-token verification (REST and WebSocket) | required |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | required `iss` / `aud` | `friend-on-campus-user-service`, `friend-on-campus-services` |
 | `RABBITMQ_URL` | consumer connection | `amqp://notification_service:notification-service-dev@localhost:5672/campus` (Compose: `…@rabbitmq:5672/campus`) |
 | `NOTIFICATION_EXCHANGE` | exchange bound to | `campus.events` |
-| `NOTIFICATION_QUEUE` | main queue | `notification-service.events` |
-| `NOTIFICATION_RETRY_EXCHANGE`, `NOTIFICATION_RETRY_QUEUE` | delayed retry | `notification-service.events.retry` |
-| `NOTIFICATION_DLX`, `NOTIFICATION_DLQ` | dead letter (service-owned, not `campus.events.dlx`) | `notification-service.events.dlx`, `notification-service.events.dlq` |
-| `NOTIFICATION_RETRY_DELAY_MS` | delay before a retry | `2000` |
-| `NOTIFICATION_RETRY_LIMIT` | retries before dead-lettering | `30` |
+| `NOTIFICATION_QUEUE` | main queue (quorum) | `notification-service.events` |
+| `NOTIFICATION_DLX`, `NOTIFICATION_DLQ` | dead letter (service-owned, not `campus.events.dlx`) | `<queue>.dlx`, `<queue>.dlq` |
+| `NOTIFICATION_RETRY_DELAY_MS` | in-place wait before a transient failure is requeued (minimum 1) | `2000` |
+| `NOTIFICATION_RETRY_LIMIT` | `x-delivery-count` at which a transient failure is dead-lettered instead (minimum 0) | `30` |
+
+`NOTIFICATION_RETRY_EXCHANGE` and `NOTIFICATION_RETRY_QUEUE` no longer exist (PR #145).
 
 ## REST API (mounted at `/api/notifications`; every route needs an access token and acts on the token's user only)
 
@@ -365,18 +362,19 @@ Queue `notification-service.events`, bound to `campus.events` with all seven `or
 
 Without `orderCode` the title starts `Your errand was …`. Title and body are stored as rendered. The notification goes to the event's `requesterId`.
 
-Validation: valid JSON object; `eventType` equals the routing key and is one of the seven keys; `eventId`, `orderId`, `requesterId` are UUIDs; `timestamp` ISO-8601 UTC; `orderCode`, when present, a string of 1–32 characters; `courierId` required (UUID) for accepted, in_transit, delivered and completed; `courierUsername`, when present, a string of 1–50 characters. A failed validation is permanent (dead-letter at once); every other error is transient (30 retries, 2 s apart, then dead-letter).
+Validation: valid JSON object; `eventType` equals the routing key and is one of the seven keys; `eventId`, `orderId`, `requesterId` are UUIDs; `timestamp` ISO-8601 UTC; `orderCode`, when present, a string of 1–32 characters; `courierId` required (UUID) for accepted, in_transit, delivered and completed; `courierUsername`, when present, a string of 1–50 characters. A failed validation is permanent (`basic.nack` without requeue, dead-lettered at once); every other error is transient (wait 2 s, requeue, up to `x-delivery-count` 30, then dead-letter).
 
 ## Behaviour
 
 - Store before push: the row is inserted (`INSERT … ON CONFLICT (event_id) DO NOTHING RETURNING …`) and only a newly inserted row is pushed. A redelivered event inserts nothing and pushes nothing.
 - `created_at` is the event's `timestamp`, not the insert time.
-- A broker or channel failure exits the process with code 1; Compose restarts it.
+- A transient failure holds the consumer's single prefetch slot for the 2 s wait, so the queue does not advance during a retry.
+- A broker or connection failure exits the process with code 1; Compose restarts it.
 - The starter template's echo handler and `POST /api/notifications/broadcast` are removed.
 
 ## Data
 
-`src/database/prisma/schema.prisma`, migration `20261005000000_init`.
+`prisma/schema.prisma` (client generated into `src/generated/prisma`, exported through `src/database/client.ts`), migration `20261005000000_init`.
 
 | Table | Columns | Notes |
 |---|---|---|
@@ -390,6 +388,6 @@ Diagram: [[Data Model]].
 |---|---|---|
 | `test:unit` (32 tests, `node --test` via tsx) | `test/events.test.ts`, `test/hub.test.ts` | Event validation, the three mappings and their text, `courierUsername` fallback and bounds, store-before-push, no re-push on redelivery; WebSocket 4401 without AUTH, AUTH_OK with unread count, push only to the owner, later frames ignored, 4401 at token expiry |
 | `test:integration` (PostgreSQL) | `test/store-routes.integration.test.ts` | Duplicate event id yields one row; event-time ordering; every route needs a token; scoping to the caller; mark read / read-all; paging defaults and clamps; `/ready`; broadcast route gone |
-| `test:messaging` (PostgreSQL + RabbitMQ) | `test/messaging.integration.test.ts` | One row and one frame per `order.accepted`, none on redelivery; unmapped events acknowledged; malformed message dead-lettered while the queue keeps draining |
+| `test:messaging` (PostgreSQL + RabbitMQ) | `test/messaging.integration.test.ts` | One row and one frame per `order.accepted`, none on redelivery; unmapped events acknowledged; malformed message dead-lettered while the queue keeps draining (the test declares its own `notification-service.events.test-*` queue, exchange and dlx, which the `notification_service` broker account may configure) |
 
-Acceptance: `scripts/uat/uat-notifications.mjs`, checks N0–N16 through the gateway (401 without a token, AUTH_OK, accepted / picked up / delivered pushed in order, acceptance text names the courier, no notification for created / completed, redelivery adds nothing, listing and scoping, mark read, read-all, 4401 without AUTH and for a tampered token). Browser: `uat-d2-ui.mjs` UD2–UD5 (bell badge, toast, Alerts view). See [[Testing and Evidence]].
+Test database and broker come from `NOTIFICATION_TEST_DATABASE_URL` and `NOTIFICATION_TEST_RABBITMQ_URL` (the suites are skipped without them). Acceptance: `scripts/uat/uat-notifications.mjs`, checks N0–N16 through the gateway (401 without a token, AUTH_OK, accepted / picked up / delivered pushed in order, acceptance text names the courier, no notification for created / completed, redelivery adds nothing, listing and scoping, mark read, read-all, 4401 without AUTH and for a tampered token). Browser: `uat-d2-ui.mjs` UD2–UD5 (bell badge, toast, Alerts view). See [[Testing and Evidence]].

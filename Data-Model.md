@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
+Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: prisma/ and src/generated/prisma paths, the init-SQL roles and REVOKE CONNECT, the three outbox tables as tailed by debezium-user / debezium-order / debezium-credit (status never updated, aggregate columns on order and credit outboxes), the saga and CDC migration names, SEED_SAMPLE_ORDERS seeding, the shared event interfaces and the messaging package. Transcription of the schemas as built; no design content.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Antigravity (model: Gemini 3.1 Pro), date: 2026-10-21
 Scope: Synced with main @ c232de6: noted per-service PostgreSQL roles in 01-init-databases.sql, updated order_db.orders (PENDING/REJECTED/IN_TRANSIT statuses, rejection_reason column, Debezium CDC on outbox_events), added credit_outbox_events to credit_db, updated shared event count in common-dtos, and removed the broken link to deleted docs/architecture.md.
 Author review: <to be completed by yanhwee>
@@ -15,7 +19,9 @@ Author review: <to be completed by Reallyeasy1>
 
 # Data model
 
-One PostgreSQL 16 server (`wal_level=logical`), one logical database per service: `user_db`, `supplier_db`, `order_db`, `credit_db`, `notification_db`. `docker/postgres-init/01-init-databases.sql` creates the five empty databases, revokes `PUBLIC` connect privileges, and provisions five dedicated least-privilege roles (`user_svc`, `supplier_svc`, `order_svc`, `credit_svc`, `notification_svc`); every table belongs to one service and is created by that service's Prisma migrations (`services/<name>/src/database/prisma/migrations`), which run with `prisma migrate deploy` on container start. Prisma clients are generated into `src/database/generated` (git-ignored). There are no cross-database foreign keys: user, supplier and order ids held by another service are logical references.
+One PostgreSQL 16 server (started with `wal_level=logical` for Debezium), one logical database per service: `user_db`, `supplier_db`, `order_db`, `credit_db`, `notification_db`. `docker/postgres-init/01-init-databases.sql` creates five login roles (`user_svc`, `supplier_svc`, `order_svc`, `credit_svc`, `notification_svc`, password `<service>-service-dev`), creates each database with its role as owner, and revokes `CONNECT` from `PUBLIC` on every database, so a service role can reach only its own database (PR #124). Every table belongs to one service and is created by that service's Prisma migrations (`services/<name>/prisma/migrations`, schema `services/<name>/prisma/schema.prisma`), which run with `prisma migrate deploy` on container start (`npm run db:migrate` / `db:deploy` go through `scripts/prisma-migrate.mjs`). Prisma clients are generated into `src/generated/prisma` (git-ignored) and exported through each service's `src/database/client.ts`. There are no cross-database foreign keys: user, supplier and order ids held by another service are logical references. The init script runs only when the `postgres_data` volume is empty, so a volume created before the roles existed has none (the README asks for one `docker compose down -v` when upgrading an older local stack).
+
+Three tables are transactional outboxes read by Debezium Server 2.7 containers over logical replication (`pgoutput`), each connecting as `postgres` with its own replication slot and offset volume: `user_db.outbox_events` by `debezium-user` (`docker/debezium/user.properties`, slot `debezium_user`), `order_db.outbox_events` by `debezium-order` (`application.properties`), `credit_db.credit_outbox_events` by `debezium-credit` (`credit.properties`, slot `debezium_credit`). The services only insert into these tables; the `status` and `retry_count` columns keep their defaults (`PENDING`, 0) because no process updates them any more (PR #156).
 
 ## `user_db`
 
@@ -45,10 +51,10 @@ erDiagram
   }
 
   outbox_events {
-    uuid id PK "the event's eventId"
+    uuid id PK "default gen_random_uuid(); the event's eventId"
     varchar(50) event_type "user.registered"
     text payload "event JSON"
-    varchar(20) status "PENDING, DELIVERED or FAILED"
+    varchar(20) status "default PENDING; not updated"
     int retry_count "default 0"
     timestamptz created_at
     timestamptz updated_at
@@ -62,7 +68,7 @@ erDiagram
 | `sessions_user_expiry_idx` | `(user_id, idle_expires_at)` | |
 | `outbox_events_status_created_at_idx` | `(status, created_at)` | |
 
-Migrations: `20260922170000_initial_user_service`, `20260923150000_add_user_status`, `20261003233000_add_outbox_events`.
+Migrations: `20260922170000_initial_user_service`, `20260923150000_add_user_status`, `20261003233000_add_outbox_events`. The `user.registered` row is written in the same transaction as the account; `debezium-user` routes it by `event_type` with the row `id` as the event key (this table has no `aggregate_*` columns). See [[User Service]].
 
 ## `supplier_db`
 
@@ -94,7 +100,7 @@ erDiagram
 | unique on `supplier_code` | |
 | `suppliers_location_case_insensitive_uq` | `LOWER(name), LOWER(category), LOWER(building), LOWER(floor)` |
 
-Migrations: `20260919090038_init`, `20260929134701_add_location_uniqueness`. Seeded with 21 rows from `data/csv/supplier-seed-data.csv` on every boot.
+Migrations: `20260919090038_init`, `20260929134701_add_location_uniqueness`. Seeded with 21 rows from `data/csv/supplier-seed-data.csv` on every boot. See [[Supplier Service]].
 
 ## `order_db`
 
@@ -115,7 +121,7 @@ erDiagram
     varchar(255) courier_contact_note "nullable"
     int reward_credits "CHECK > 0"
     varchar(30) status "default PENDING"
-    text rejection_reason "nullable; set when status = REJECTED"
+    text rejection_reason "nullable; set on REJECTED"
     timestamptz expires_at
     timestamptz accepted_at "nullable"
     timestamptz picked_up_at "nullable"
@@ -127,17 +133,19 @@ erDiagram
   }
 
   outbox_events {
-    uuid id PK
-    varchar(64) event_type "order.*"
+    uuid id PK "default gen_random_uuid(); the eventId"
+    varchar(64) aggregate_type "default order"
+    varchar(64) aggregate_id "default empty; the order id"
+    varchar(64) event_type "order.* and order.reservation.requested"
     text payload "event JSON"
-    varchar(20) status "PENDING, DELIVERED or FAILED"
+    varchar(20) status "default PENDING; not updated"
     int retry_count "default 0"
     timestamptz created_at
     timestamptz updated_at
   }
 ```
 
-`status` is a `varchar`, not a database enum; the values written are `PENDING`, `REJECTED`, `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED` (`DISPUTED` is also in `OrderStatus`). `outbox_events` is tailed via PostgreSQL logical decoding (`pgoutput`) by Debezium Server 2.7.
+`status` is a `varchar`, not a database enum; the values written are `PENDING` (the row `POST /api/orders` inserts), `OPEN`, `REJECTED`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED` (`DISPUTED` is in `OrderStatus` but never written). `outbox_events` is tailed by `debezium-order` (`docker/debezium/application.properties`: `table.include.list = public.outbox_events`, `EventRouter` with `event.id = id`, `event.key = aggregate_id`, `route.by.field = event_type`), which publishes each inserted row to `campus.events` with `event_type` as the routing key and `payload` as the body; the service does not poll this table, so `status` and `retry_count` keep their defaults.
 
 | Index | On |
 |---|---|
@@ -147,7 +155,7 @@ erDiagram
 | `orders_courier_id_idx` | `courier_id` |
 | `outbox_events_status_created_at_idx` | `(status, created_at)` |
 
-Migrations: `20261007120000_init_order_service`, `20261019120000_add_order_rejection_reason`. Seed: two `OPEN` orders when `orders` is empty. See [[Order Service]].
+Migrations: `20261007120000_init_order_service`, `20261019120000_order_saga_b2_and_cdc_outbox` (status default `OPEN` → `PENDING`, `rejection_reason`, `aggregate_type` / `aggregate_id` on `outbox_events`). Seed: when `SEED_SAMPLE_ORDERS=true` (the Compose default), `createMany` with `skipDuplicates` of four sample `OPEN` orders on each container start, existing rows untouched; otherwise nothing. See [[Order Service]].
 
 ## `credit_db`
 
@@ -198,19 +206,21 @@ erDiagram
   }
 
   credit_outbox_events {
-    uuid id PK "the event's eventId"
-    varchar(64) event_type "credit.reservation.succeeded or credit.reservation.failed"
+    uuid id PK "no default; the result's eventId"
+    varchar(64) aggregate_type "default credit"
+    varchar(64) aggregate_id "default empty; the order id"
+    varchar(64) event_type "credit.reservation.succeeded or .failed"
     text payload "event JSON"
-    varchar(20) status "PENDING, DELIVERED or FAILED"
+    varchar(20) status "default PENDING; not updated"
     int retry_count "default 0"
     timestamptz created_at
     timestamptz updated_at
   }
 ```
 
-Indexes: the primary keys, the unique `transaction_code`, and `credit_outbox_events_status_created_at_idx` on `(status, created_at)`. CHECK constraints live in the migration SQL, not in `schema.prisma`, including `CHECK ((state = 'SETTLED') = (courier_id IS NOT NULL))` on `credit_escrows`.
+Indexes: the primary keys, the unique `transaction_code`, and `credit_outbox_status_created_at_idx` on `(status, created_at)`. CHECK constraints live in the migration SQL, not in `schema.prisma`, including `CHECK ((state = 'SETTLED') = (courier_id IS NOT NULL))` on `credit_escrows`.
 
-Migrations: `20260924050000_init`, `20261019120000_add_credit_outbox_events`. Seed: wallets for the three seeded users. See [[Credit Service]].
+Migrations: `20260924050000_init` (one squashed migration; requires an empty `credit_db`), `20261018150000_reservation_outbox` (`credit_outbox_events`, for the reservation saga replies), `20261019120000_cdc_outbox_columns` (`aggregate_type`, `aggregate_id`). `credit_outbox_events` rows are written in the same `Serializable` transaction as the escrow change and published by `debezium-credit` (`docker/debezium/credit.properties`, `table.include.list = public.credit_outbox_events`, `event.key = aggregate_id`); its initial snapshot takes only rows `WHERE status = 'PENDING'`. Seed: wallets for the three seeded users. See [[Credit Service]].
 
 ## `notification_db`
 
@@ -240,6 +250,6 @@ Migration: `20261005000000_init`. No seed. See [[Notification Service]].
 
 ## Shared types
 
-`packages/common-dtos` is the contract between services and apps. It holds `UserRole`, `UserDTO`, `JWTPayload`, `SupplierDTO`, `CreateSupplierRequest` / `UpdateSupplierRequest`, `SupplierQueryOptions`, `OrderStatus`, `OrderDTO`, `CreateOrderRequest`, the admin order request bodies, `CreditWalletDTO`, `CreditTransactionDTO`, the eleven event types (section 5), `NotificationKind`, `NotificationDTO`, `ApiResponse<T>` and `PaginatedResponse<T>`. Changing it is an interface change: the author decides, then `npm run typecheck` across all workspaces.
+`packages/common-dtos` is the contract between services and apps. It holds `UserRole`, `UserDTO`, the register / login / refresh / profile / password request and response types, `JWTPayload` (`sub`, `sid`, `role`, optional `username`, `iat`, `exp`, `iss`, `aud`), `SupplierCategory`, `SupplierDTO`, `CreateSupplierRequest` / `UpdateSupplierRequest`, `SupplierQueryOptions`, `OrderStatus` (`PENDING`, `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`, `EXPIRED`, `REJECTED`, `DISPUTED`), `OrderDTO` (with `rejectionReason`), `CreateOrderRequest` (with optional `durationMinutes`), `AcceptOrderRequest`, the three admin order request bodies, `CreditTransactionType`, `CreditWalletDTO`, `CreditTransactionDTO`, the escrow request bodies (`EscrowReserveRequest`, `EscrowSettleRequest`, `EscrowRefundRequest`, used internally by the Credit Service now that the escrow HTTP routes are gone), the ten event interfaces of section 5 (`UserRegisteredEvent`, `CreditReservationRequestEvent` for `order.reservation.requested`, `CreditReservationResultEvent` for `credit.reservation.succeeded` / `.failed`, and the seven `Order*Event` types for `order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.expired`, `order.cancelled`; `CampusErrandEvent` unions `UserRegisteredEvent` with the seven order events), `NotificationKind`, `NotificationDTO`, `ApiResponse<T>` and `PaginatedResponse<T>`. `packages/messaging` is the second shared package: the RabbitMQ publisher and quorum-queue consumer (`startRabbitConsumer`, `createRabbitPublisher`, `queueArguments`, `isInfrastructureFailure`) used by the Order, Credit and Notification consumers. Changing either is an interface change: the author decides, then `npm run typecheck` across all workspaces.
 
 See [[Architecture]].

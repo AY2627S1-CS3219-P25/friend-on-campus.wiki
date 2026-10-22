@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-21
+Scope: Added the D3 Screenshots page under Milestone D3.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Google Antigravity Agent, date: 2026-10-21
 Scope: Replaced removed docs/README.md sidebar link with main repository README.md link.
 Author review: <to be completed by yanhwee>
@@ -44,6 +48,7 @@ Author review: <to be completed by Reallyeasy1>
 
 **Milestone D3**
 - [[Milestone D3]] (demo script, consistency trade-offs, evidence)
+  - [[D3 Screenshots]]
 
 **Project**
 - [[Decisions and Open Questions]]

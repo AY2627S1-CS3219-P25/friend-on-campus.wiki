@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-21
+Scope: Page index: Milestone D3 row updated for the release check of main @ 1bcd842 and a D3 Screenshots row added; Mock Services row unchanged.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Google Antigravity Agent, date: 2026-10-21
 Scope: Updated source-of-truth references after consolidating the repository docs/ folder into README.md and this Wiki.
 Author review: <to be completed by yanhwee>
@@ -42,7 +46,8 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 | [[Deployment and Configuration]] | Containers, healthchecks, gateway routes, environment variables |
 | [[Testing and Evidence]] | The three suites, how to run them, where results are recorded |
 | [[Milestone D2]] | Historical record of the Week 7 progress check; links to its runbook, demo script, question pages, diagrams, evidence, decisions and screenshots |
-| [[Milestone D3]] | The Week 10 progress check: integrated order and credit lifecycle demo script, consistency trade-offs, implementation evidence |
+| [[Milestone D3]] | The Week 10 progress check: integrated order and credit lifecycle demo script, consistency trade-offs, implementation evidence, acceptance run on main @ 1bcd842 |
+| [[D3 Screenshots]] | Every screen of the student app and admin portal on main @ 1bcd842 (2026-10-21), including the order lifecycle in the Tasks tab |
 | [[Decisions and Open Questions]] | Decision records, conflicts between documents and code |
 | [[Roadmap]] | Milestones, open pull requests, issue map, known gaps |
 | [[Team Conventions]] | AI usage policy, branches, pull-request rules, where decisions are recorded |

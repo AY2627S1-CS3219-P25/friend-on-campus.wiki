@@ -1,5 +1,13 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
+Scope: Refreshed for main @ 1bcd842 (PR #157): the student Tasks page now has Mark Picked Up / Mark Delivered (courier) and Confirm Delivery / Cancel Errand (requester) with per-status texts and a Refresh button, the Post form has an acceptance-duration input (30–1440, default 30), api/orders.ts lifecycle helpers and the activity history, App.tsx reloads orders on every pushed notification, the admin Orders page has Dispute Cancel on DELIVERED rows; line counts re-measured; UO1–UO6 browser checks and the D3 Screenshots link added. Facts as built, no design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-21
+Scope: Rewritten for main @ 3fd1921: both apps are now modular (src/api, hooks, components, pages), the student app creates errands through POST /api/orders (202 PENDING, polling in src/orders/useOrderSubmission.ts) and accepts from the Feed, Tasks lists real orders; module maps, screen-by-screen API calls and outcome texts, a new order-submission sequence diagram, the toast duration (5 s) and the admin conflict dialog corrected. Facts as built, no design or rationale content.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-19
 Scope: Added a "How the apps talk to the backend" section: authFetch refresh-on-401, the student app session and socket from the client side (sequence and state diagrams), and the admin portal order action with expectedVersion (Mermaid, with descriptions), drawn from apps/student-app/src/App.tsx, src/notifications/useNotifications.ts and apps/admin-portal/src/App.tsx on main @ 6327aac. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
@@ -15,21 +23,152 @@ Author review: <to be completed by Reallyeasy1>
 
 # Frontend apps
 
-Two React + Vite + Tailwind apps, each a single `src/App.tsx` without a router (student-app 1703 lines plus `src/notifications/`, admin-portal 3855 lines on main @ 7f2d972). Both call the APIs with relative `/api/...` paths and send the access token as `Authorization: Bearer <jwt>`. A shared `authFetch` wrapper calls `POST /api/auth/refresh` on a 401 and retries the request once.
+Screenshots of every screen on main @ 1bcd842 are on [[D3 Screenshots]].
+
+Two React + Vite + Tailwind apps, both without a router: one `src/App.tsx` holds the state and switches between page components (student-app 682 lines, admin-portal 968 lines on main @ 1bcd842; PR #128 split the former single files into `src/api/`, `src/hooks/`, `src/components/` and `src/pages/`). Both call the APIs with relative `/api/...` paths and send the access token as `Authorization: Bearer <jwt>`. A shared `authFetch` wrapper calls `POST /api/auth/refresh` on a 401 and retries the request once.
+
+Since PR #126 the student app creates errands through `POST /api/orders` (the 202 `PENDING` flow below) and accepts open ones from the Feed; since PR #157 the Tasks page also carries the rest of the lifecycle: the courier marks pickup and delivery, the requester confirms delivery or cancels (`POST /api/orders/:id/pickup`, `/deliver`, `/complete`, `/cancel`, see [[Order Service]]). Admin cancel, force-complete and unassign stay in the admin portal.
 
 ## How the apps reach the API
 
 | Where | Student app | Admin portal |
 |---|---|---|
-| Compose | built static assets served by nginx on :5173; its `nginx.conf` proxies `/api` and `/ws/` to the gateway (`api-gateway:80`) and `/admin/` to the admin portal | built static assets served by nginx on :5174 under `/admin/` (Vite `base: '/admin/'`); `/api` proxied to the gateway; `/` redirects to `/admin/` |
+| Compose | built static assets served by nginx on :5173 as the `nginx` user; its `nginx.conf` proxies `/api` and `/ws/` to the gateway (`api-gateway:80`) and `/admin/` to the admin portal (`/admin` redirects to `/admin/`) | built static assets served by nginx on :5174 under `/admin/` (Vite `base: '/admin/'`); `/api` proxied to the gateway; `/` redirects to `/admin/` |
 | Through the gateway | http://localhost/ | http://localhost/admin/ |
-| Host (`npm run dev:student` / `dev:admin`) | Vite dev server proxies `/api/auth`, `/api/users` → :8001, `/api/suppliers` → :8002, `/api/credits` → :8004, `/api/notifications` and `/ws` → :8005, `/admin` → :5174, other `/api` → :8002 | Vite proxies `/api/auth`, `/api/users` → :8001, `/api/suppliers` → :8002, `/api/orders` → :8003, other `/api` → :8002 |
+| Host (`npm run dev student` / `npm run dev admin`, `scripts/dev.mjs`) | Vite dev server proxies `/api/auth`, `/api/users` → :8001, `/api/suppliers` → :8002, `/api/orders` → :8003, `/api/credits` → :8004, `/api/notifications` and `/ws` → :8005, `/admin` → :5174, other `/api` → :8002 | Vite proxies `/api/auth`, `/api/users` → :8001, `/api/suppliers` → :8002, `/api/orders` → :8003, other `/api` → :8002 |
 
-On the host, `GATEWAY_URL` sends every proxied path to the gateway instead (variables on [[Deployment and Configuration]]). `VITE_SHOW_WS_STATUS` is a student-app build argument (default `true`); `false` hides the "WS Hub" status line.
+On the host, `GATEWAY_URL` sends every proxied path to the gateway instead; `USER_SERVICE_URL`, `SUPPLIER_SERVICE_URL`, `ORDER_SERVICE_URL`, `CREDIT_SERVICE_URL`, `NOTIFICATION_SERVICE_URL` and `ADMIN_PORTAL_URL` override single targets (variables on [[Deployment and Configuration]]). `VITE_SHOW_WS_STATUS` is a student-app build argument (default `true`); `false` hides the "WS Hub" status line. Both Dockerfiles build with `npm ci --workspace=<app> --include-workspace-root=false`, copy `packages/common-dtos` and the app, run `vite build`, and copy `dist/` into a digest-pinned `nginx:1.31.7-alpine3.24` image (the admin portal's under `/usr/share/nginx/html/admin`).
+
+## Student app (`apps/student-app`, :5173)
+
+Mobile-first UI for requesters and couriers: a bottom tab bar at phone width (`BottomNav`), a top navigation bar at desktop width (`HeaderNav`). Tabs are `feed`, `post`, `spots`, `tasks`, `alerts`, `profile` and `wallet` (the wallet is reached from the credits button in the header).
+
+### Module map
+
+| File | Responsibility | API calls |
+|---|---|---|
+| `src/App.tsx` | Owns all state (tab, profile, suppliers, wallet and ledger, orders, post form, the green action notice, the task action in flight); wires hooks to pages; filters the feed (`status === 'OPEN'`, not the caller's own, by zone); `handleAcceptOrder` and `handleTaskOrderAction` (pickup, deliver, complete, cancel); reloads the orders on every pushed notification | none directly |
+| `src/hooks/useAuthSession.ts` | Session: silent refresh on mount, login, sign-up (register then login), logout, `authFetch` with one refresh-and-retry on 401, `currentUserId` decoded from the token's `sub` | via `src/api/auth.ts` |
+| `src/api/auth.ts` | `loginWithPassword` (`keepLoggedIn` flag), `registerUserAccount`, `refreshSessionAccessToken`, `logoutSession` | `POST /api/auth/login`, `/register`, `/refresh`, `/logout` |
+| `src/api/orders.ts` | `fetchCombinedOrders`: the open feed plus the caller's `requested`, `delivering` and `history` activity, deduplicated by id; `acceptOrderById`, `pickupOrderById`, `deliverOrderById`, `completeOrderById`, `cancelOrderById` (all `POST` with body `{}`; a failure throws the service's `error` text, or `<fallback message> (HTTP <status>)` when the body has none); type `TaskOrderAction` | `GET /api/orders?status=OPEN&limit=100`, `GET /api/orders/user/activity`, `POST /api/orders/:id/accept`, `/pickup`, `/deliver`, `/complete`, `/cancel` |
+| `src/orders/useOrderSubmission.ts` | Submits one errand at a time and polls it to a terminal status; remembers the pending order id in `sessionStorage` (`order-submission:<userId>`) so a reload resumes polling | `POST /api/orders`, `GET /api/orders/:id` every 1 s |
+| `src/api/credits.ts` | `fetchWalletAndLedger`; a 404 wallet is reported as "not initialized" | `GET /api/credits/wallet`, `GET /api/credits/ledger` |
+| `src/api/suppliers.ts` | `fetchAllSuppliers` (no token) | `GET /api/suppliers` |
+| `src/api/users.ts` | profile read and username update, account deletion | `GET /api/users/me`, `PATCH /api/users/me`, `DELETE /api/users/:id` |
+| `src/notifications/useNotifications.ts` | WebSocket hook: AUTH frame, unread count, reconnect and backoff, history, mark read | `/ws/`, `GET /api/notifications?limit=50`, `PATCH /api/notifications/:id/read`, `POST /api/notifications/read-all` |
+| `src/notifications/NotificationBell.tsx` | the bell with its badge (`9+` above nine) and the Alerts board (`NotificationPanel`) | none |
+| `src/pages/AuthGatePage.tsx` | Log In / Sign Up forms, "Keep me logged in", link to `/admin/` | none (handlers from the hook) |
+| `src/pages/FeedPage.tsx` | zone pills (`ALL`, `COM3`, `UTown`, `PGPR`, `FASS`, `Science`, `Engineering`), open count, `ErrandCard` list | none |
+| `src/pages/PostErrandPage.tsx` | the post form, including the "Acceptance Duration (mins)" number input (`min 30`, `max 1440`, `aria-label` "Acceptance duration in minutes") | none (submit handled in `App.tsx`) |
+| `src/pages/SpotsPage.tsx`, `components/SpotCard.tsx` | supplier directory with search over name, zone, category and location; "Pick for Errand" fills the post form and switches to Post | none |
+| `src/pages/TasksPage.tsx` | "My Tasks" with a Refresh button; "Tasks posted" (requester is the caller) and "Tasks accepted" (courier is the caller); per-status action buttons and status texts (table below); card `data-testid="task-card-<posted|accepted>-<orderCode>"`, buttons `pickup-order-btn`, `deliver-order-btn`, `complete-order-btn`, `cancel-order-btn` | none (handlers from `App.tsx`) |
+| `src/pages/AlertsPage.tsx` | wraps `NotificationPanel` | none |
+| `src/pages/ProfileWalletPage.tsx` | `mode='profile'`: profile info, username edit, Log Out, Delete Account; `mode='wallet'`: balance card and ledger | none (handlers from `App.tsx`) |
+| `src/components/ErrandCard.tsx` | one feed card: zone, reward, item, notes, pickup, drop-off, expiry time, Accept button | none |
+| `src/components/ExpandableNotes.tsx` | special notes clamped to two lines with Show more / Show less | none |
+| `src/components/HeaderNav.tsx`, `BottomNav.tsx` | navigation, credits button (`<n> C`), `Escrow: <n> C Held`, `WS Hub: <status>` | none |
+| `src/components/DeleteAccountModal.tsx` | confirmation checkbox, then a success dialog with "Return to Login" | none |
+
+### Header
+
+| Element | Source |
+|---|---|
+| Credits button `<n> C` (opens the Wallet view) and `Escrow: <n> C Held` | `GET /api/credits/wallet`, refetched on every tab change and after a Confirm Delivery or Cancel Errand |
+| Bell with unread badge (`9+` above nine); opens Alerts | `GET /api/notifications` and the WebSocket |
+| `WS Hub: <status>` line (green `connected`, amber `connecting`, red `disconnected`) | socket state; hidden when built with `VITE_SHOW_WS_STATUS=false` |
+| Green action notice (`data-testid="action-notice"`) | set by accept, by a confirmed post, by each Tasks action and by each pushed notification (`🔔 <title>`); cleared after 5 s or on a tab change |
+
+### Screens
+
+| Tab | Shows | API |
+|---|---|---|
+| Login / Sign up gate | Log In (email, password, "Keep me logged in" → `keepLoggedIn: true` for the 30-day session) and Sign Up (username 1–50, email, password 8–24 and a retype; registers then logs in; on a login failure after a successful registration the form switches to Log In); error box with code and message; "Admin Log In" link to `/admin/`. Any role is let in. On load a silent `POST /api/auth/refresh` behind a spinner restores the session. | `/api/auth/login`, `/register`, `/refresh` |
+| Feed | open errands of other users (`status === 'OPEN'` and `requesterId !== currentUserId`), filtered by zone pill, with "Accept Errand". The caller's own open errands are shown as a disabled "Your errand" button. | `GET /api/orders?status=OPEN&limit=100` and `GET /api/orders/user/activity` on login, on every tab change and on every pushed notification; `POST /api/orders/:id/accept` |
+| Post | form: pickup spot (active suppliers only, preselected to the first active one), item description (≤ 1000), drop-off (≤ 255), notes (≤ 1000, optional), reward with − / + and a number field (min 1), "Available: <n> C. Credits are reserved before your errand is posted.", and "Acceptance Duration (mins)" (number, 30–1440, default 30, help text "Between 30 and 1440 mins (30 mins – 24 hrs, default 30). Unaccepted errands expire automatically and refund reserved credits."); the whole form is disabled while a submission is pending. Sends `durationMinutes` from the field (30 when the field is empty). | `POST /api/orders`, then `GET /api/orders/:id` polling |
+| Spots | live supplier directory with search; inactive suppliers are greyed with "Unavailable" and cannot be picked | `GET /api/suppliers` (also on mount, to fill the post form) |
+| Tasks | "My Tasks" with a Refresh button (spinning while loading). Two lists from the same orders as the Feed (open feed plus the caller's `requested`, `delivering` and `history` activity): "Tasks posted" (every order where the caller is requester: `PENDING`, `REJECTED`, `OPEN` and the in-progress ones from `requested`, and `COMPLETED`, `CANCELLED`, `EXPIRED`, `REJECTED` from `history`) and "Tasks accepted" (where the caller is courier: `ACCEPTED`, `IN_TRANSIT`, `DELIVERED` from `delivering`, `COMPLETED` and `CANCELLED` from `history`). Each card: order code, status badge (underscores shown as spaces, e.g. `IN TRANSIT`), item, reward, notes, pickup, drop-off, then the action button or status text for its group and status (next table). | the same two `GET`s as the Feed; `POST /api/orders/:id/pickup`, `/deliver`, `/complete`, `/cancel` |
+| Alerts | the notification board (below) | `/api/notifications`, `/ws/` |
+| Profile | Profile Info (user id, username, email, role, status; only username editable, 1–50 unique), Log Out, Delete Account (checkbox, then the account is deleted and the session cleared) | `GET` / `PATCH /api/users/me`, `DELETE /api/users/:id`, `POST /api/auth/logout` |
+| Wallet | balance card (available + escrow as the headline, available, held in escrow, total earned) and the ledger: `WELCOME_GRANT`, `ESCROW_HOLD`, `ESCROW_RELEASE` (labelled "Escrow Settlement"), `ESCROW_REFUND`; incoming amounts (a refund, or `toUserId` = the caller) in green with `+`, others in amber with `−`; "Refresh credits" | `GET /api/credits/wallet`, `GET /api/credits/ledger` |
+
+### Tasks page actions (`TasksPage.tsx`, `handleTaskOrderAction` in `App.tsx`)
+
+| List | Status | Card footer |
+|---|---|---|
+| Tasks accepted (courier) | `ACCEPTED` | button "Mark Picked Up" (`pickup-order-btn`; "Marking Picked Up…" while in flight) → `POST /api/orders/:id/pickup` |
+| | `IN_TRANSIT` | button "Mark Delivered" (`deliver-order-btn`; "Marking Delivered…") → `POST /api/orders/:id/deliver` |
+| | `DELIVERED` | text "Delivered · Waiting for requester confirmation" |
+| | `COMPLETED` | text "Completed · +<rewardCredits> credits earned" |
+| | `CANCELLED` | badge only |
+| Tasks posted (requester) | `PENDING` | text "Reserving credits…" |
+| | `OPEN`, `ACCEPTED` | button "Cancel Errand" (`cancel-order-btn`; "Cancelling…") → `POST /api/orders/:id/cancel` |
+| | `IN_TRANSIT` | text "In transit · Courier has picked up your item" |
+| | `DELIVERED` | button "Confirm Delivery" (`complete-order-btn`; "Confirming Delivery…") → `POST /api/orders/:id/complete` |
+| | `COMPLETED` | text "Completed · Credits released to courier" |
+| | `CANCELLED` | text "Cancelled · Escrow credits refunded" |
+| | `EXPIRED` | text "Expired · Escrow credits refunded" |
+| | `REJECTED` | text "Declined: <rejectionReason>", or "Declined · Credit reservation failed" without a reason |
+
+- One action at a time: while an action (or an accept) is in flight every action button on every card is disabled, and the busy card's button shows its "…" label.
+- On success the returned `OrderDTO` replaces that order in state and the green notice shows "Item picked up! Head to dropoff location.", "Item marked as delivered! Awaiting requester confirmation.", "Delivery confirmed! Credits transferred to courier." or "Errand cancelled. Escrow credits refunded."; after a complete or a cancel the wallet is refetched at once and again 600 ms later.
+- On failure the service's `error` text (the 400 / 403 / 409 messages of [[Order Service]]) is shown in the red alert above the list with a "Retry loading errands" link; the list is not reloaded automatically.
+- The Alerts board's "Open in Tasks to confirm" button on a delivered step marks that notification read and switches to the Tasks tab, where the requester's card carries "Confirm Delivery".
+
+### Posting an errand (`useOrderSubmission.ts`)
+
+```mermaid
+sequenceDiagram
+  actor R as Requester
+  participant App as App.tsx
+  participant Sub as useOrderSubmission
+  participant OS as order-service (via the gateway)
+  R->>App: Post Errand
+  App->>Sub: submit({supplierId, itemDescription, specialNotes, dropoffLocation, rewardCredits, durationMinutes})
+  Sub->>OS: POST /api/orders (authFetch, 15 s timeout)
+  alt 4xx or 5xx
+    OS-->>Sub: {success false, error}
+    Sub-->>App: error text in a red alert, form enabled again
+  else no response (timeout or network)
+    Sub-->>App: unconfirmed = true: "Awaiting confirmation ..." (no id to poll)
+  else 202
+    OS-->>Sub: {data: OrderDTO status PENDING}
+    Sub->>Sub: sessionStorage order-submission:<userId> = id
+    Sub-->>App: amber status "Pending, waiting to open ...", form disabled
+    loop every 1 s until the status is not PENDING
+      Sub->>OS: GET /api/orders/:id (10 s timeout)
+      OS-->>Sub: {data: OrderDTO}
+    end
+    Sub->>Sub: remove the sessionStorage key
+    Sub->>App: onSettled(receipt): refetch wallet and orders
+    alt OPEN
+      App-->>R: green notice "Errand ORD-xxxx posted. Credits reserved.", form cleared, tab switches to Feed
+    else REJECTED
+      App-->>R: amber "Errand not posted: <rejectionReason>"
+    else EXPIRED
+      App-->>R: amber "Your submission expired and your reserved credits are being returned."
+    end
+  end
+```
+
+- Only one submission at a time: `busy` is true while posting or while a receipt is `PENDING`, and the Post button reads "Submitting…" then "Reserving credits…".
+- A reload while pending reads the id back from `sessionStorage` and resumes polling without another `POST`; polling stops with "This submission is no longer available. Check your Tasks before submitting again." on a 403 or 404, and shows "Unable to check your submission right now. We will keep checking; please do not submit it again." while a poll fails.
+- The `OPEN` outcome requires an `orderCode` in the polled DTO; the statuses accepted from the poll are `PENDING`, `OPEN`, `REJECTED`, `EXPIRED`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED`, `COMPLETED`, `CANCELLED`.
+- The form is cleared to its defaults after an `OPEN` outcome (reward 15, duration 30). `campusZone` comes from the chosen supplier.
+- Logging out or switching user resets the hook (the receipt is scoped to `currentUserId`).
+
+### Accepting from the Feed
+
+`handleAcceptOrder` posts `POST /api/orders/:id/accept` with an empty JSON body (no `courierContactNote`), replaces the card with the returned order (now `ACCEPTED`, so the card shows "Accepted by You" and drops out of the Feed filter) and shows "Errand accepted! Head to the pickup location." A failure shows the service's `error` text in the red alert above the list, for example the 409 when another courier claimed it first or the 400 for the caller's own errand; the list is not reloaded automatically ("Retry loading errands" does).
+
+### What the student app does not do on main @ 1bcd842
+
+- No password-change screen (`PUT /api/users/me/password` exists in the API).
+- No per-errand detail screen; the Tasks cards carry the actions.
+- No `courierContactNote` on accept, and no reason on a requester cancel (the body is `{}`).
 
 ## How the apps talk to the backend
 
-Diagrams drawn from `apps/student-app/src/App.tsx`, `apps/student-app/src/notifications/useNotifications.ts` and `apps/admin-portal/src/App.tsx` on main @ 6327aac.
+Diagrams drawn from `apps/student-app/src/hooks/useAuthSession.ts`, `src/notifications/useNotifications.ts`, `apps/admin-portal/src/hooks/useAdminAuth.ts` and `src/App.tsx` on main @ 1bcd842.
 
 ### authFetch: refresh on 401
 
@@ -65,7 +204,7 @@ sequenceDiagram
   end
 ```
 
-Both apps carry an identical `authFetch`: send with the current token, and on a 401 call `refreshAccessToken` once and resend; the retry's own result is returned without a further refresh. `refreshAccessToken` keeps a single in-flight promise in a `useRef`, so concurrent 401s (and React StrictMode's double mount) collapse into one `POST /api/auth/refresh`. When the refresh fails the app drops its local state only: `clearLocalSession` is called instead of `POST /api/auth/logout`. The access token lives only in React state (`authToken`), never in `localStorage`.
+Both apps carry the same `authFetch` (`useAuthSession.ts` and `useAdminAuth.ts`): send with the current token, and on a 401 call `refreshAccessToken` once and resend; the retry's own result is returned without a further refresh. `refreshAccessToken` keeps a single in-flight promise in a `useRef`, so concurrent 401s (and React StrictMode's double mount) collapse into one `POST /api/auth/refresh`. When the refresh fails the app drops its local state only: `clearLocalSession` is called instead of `POST /api/auth/logout`. The access token lives only in React state (`authToken`), never in `localStorage`.
 
 The same `refreshAccessToken` runs once on mount in both apps to restore a session from the cookie behind a spinner; the admin portal additionally decodes the restored token's `role` client-side and only enters the dashboard for `ADMIN` (a `STUDENT` session falls through to the login page silently). The explicit Log Out button in both apps does call `POST /api/auth/logout` and then clears local state in a `finally`, so a network failure never leaves the user logged in locally.
 
@@ -93,7 +232,8 @@ sequenceDiagram
   loop while connected
     NS-->>Hook: {type NOTIFICATION, data}
     Hook->>App: prepend if the id is new, badge + 1, onNotification(n)
-    App-->>U: toast with the bell character and the title, cleared after 6 s
+    App-->>U: green notice with the bell character and the title, cleared after 5 s
+    App->>App: reload the orders (feed and activity)
   end
   NS-->>Hook: close 4401 at the token's exp (about 15 min)
   Hook->>App: refreshToken() at once (delay 0, because AUTH_OK had been received)
@@ -117,7 +257,55 @@ stateDiagram-v2
   connected --> [*] : enabled becomes false, close(1000)
 ```
 
-The hook (`useNotifications.ts`) opens the socket only while `enabled` (the app's `isAuthenticated`) and reads the latest token and helpers from a ref so a token refresh does not reopen the socket. Two outcomes are distinguished on close: a 4401 after a successful `AUTH_OK` means the token reached its expiry, so the hook refreshes and reconnects immediately; a 4401 before `AUTH_OK` (token rejected outright, for example mismatched keys) backs off like any other close, `min(30000, 1000 * 2 ** attempt)` ms, so a rejected key reconnects with a pause. If `refreshToken()` returns null the hook waits 30 s and tries the current token again. `NOTIFICATION` frames are deduplicated by id on the client, the badge is incremented locally, and `App.tsx` shows the title as a toast for 6 s. Mark-read (`PATCH /api/notifications/:id/read`) and read-all (`POST /api/notifications/read-all`) update the list optimistically after a successful response. The "WS Hub" status line in the header shows the hook's `status` (`connecting`, `connected`, `disconnected`).
+The hook (`useNotifications.ts`) opens the socket only while `enabled` (the app's `isAuthenticated`) and reads the latest token and helpers from a ref so a token refresh does not reopen the socket. Two outcomes are distinguished on close: a 4401 after a successful `AUTH_OK` means the token reached its expiry, so the hook refreshes and reconnects immediately; a 4401 before `AUTH_OK` (token rejected outright, for example mismatched keys) backs off like any other close, `min(30000, 1000 * 2 ** attempt)` ms, so a rejected key reconnects with a pause. If `refreshToken()` returns null the hook waits 30 s and tries the current token again. `NOTIFICATION` frames are deduplicated by id on the client, the badge is incremented locally, and `App.tsx` shows `🔔 <title>` in the green action notice for 5 s and reloads the orders so the Feed and Tasks reflect the step the notification announced. Mark-read (`PATCH /api/notifications/:id/read`) and read-all (`POST /api/notifications/read-all`) update the list after a successful response. The "WS Hub" status line in the header shows the hook's `status` (`connecting`, `connected`, `disconnected`).
+
+### Notifications board (`NotificationBell.tsx`)
+
+| Behaviour | Detail |
+|---|---|
+| Socket | opens `/ws/` after login and sends `{ type: 'AUTH', token }` as the first frame; `AUTH_OK` carries the unread count, then the app reloads history over REST |
+| Push | each `NOTIFICATION` frame is added to the list, bumps the badge, shows the title in the green notice for 5 s and reloads the orders |
+| Reconnect | backoff 1 s, 2 s, 4 s … up to 30 s; a 4401 after a successful `AUTH_OK` (token expiry, about every 15 minutes) refreshes the token and reconnects at once; history is reloaded over REST after every reconnect |
+| History and read state | `GET /api/notifications?limit=50`, `PATCH /api/notifications/:id/read`, `POST /api/notifications/read-all` |
+| Alerts board | errands a courier has acted on, newest first, grouped per errand under "Needs your confirmation" (latest step delivered), "Today" and "Earlier"; All / Unread filter; desktop two-pane (errand list, stage timeline), phone list-then-detail; stages Accepted, Picked up, Delivered; a "Next:" hint per errand ("your courier picks the items up" / "your courier delivers the items"); opening an errand marks all its steps read; the delivered step's "Open in Tasks to confirm" button marks it read and opens the Tasks tab |
+
+Verified in the browser driver (`scripts/uat/uat-d2-ui.mjs`): US1–US9 and US1A (390 px), UD1–UD5 (1440 px, incl. socket, badge, notice, Alerts, Unread filter) and UO1–UO6 (1440 px, two users: post with the default 30-minute duration, accept, Mark Picked Up, Mark Delivered, Confirm Delivery on both sides, Cancel Errand). See [[Testing and Evidence]].
+
+## Admin portal (`apps/admin-portal`, :5174)
+
+Desktop-first; sidebar at desktop width, hamburger drawer at 390 px. Sections (`AdminNavSection`): `suppliers`, `orders`, `users`, `health`, `audit`. Every list is paged 8 per page (`pageSize`) and sorted client-side.
+
+### Module map
+
+| File | Responsibility | API calls |
+|---|---|---|
+| `src/App.tsx` | Owns all state; fetches suppliers on mount, orders and users when their section is opened or refreshed; filters, sorts and pages the three lists; the supplier, user and order action handlers | none directly |
+| `src/hooks/useAdminAuth.ts` | silent refresh on mount (enters only when the token's `role` is `ADMIN`), login with the `FORBIDDEN_ROLE` check, logout, `authFetch` | via `src/api/auth.ts` |
+| `src/api/auth.ts` | `adminLoginApi` (`keepLoggedIn`), `adminLogoutApi`, `adminRefreshTokenApi` | `POST /api/auth/login`, `/logout`, `/refresh` |
+| `src/api/suppliers.ts` | list (no token), create, update, delete (`?permanent=true` optional), toggle; `FALLBACK_SUPPLIERS` shown with an error banner when the list call fails | `GET` / `POST /api/suppliers`, `PUT /api/suppliers/:id`, `DELETE /api/suppliers/:id[?permanent=true]`, `PATCH /api/suppliers/:id/toggle` |
+| `src/api/users.ts` | list, toggle status, toggle role, delete | `GET /api/users?limit=100`, `PATCH /api/users/:id/toggle-status`, `PATCH /api/users/:id/toggle-role`, `DELETE /api/users/:id` |
+| `src/api/orders.ts` | list every status; cancel / complete / unassign with `{ reason, expectedVersion }` | `GET /api/orders?status=ALL&limit=100`, `POST /api/orders/:id/admin/cancel`, `/admin/complete`, `/admin/unassign` |
+| `src/constants.ts` | `CATEGORIES`, `CAMPUS_ZONES` (`COM3`, `UTown`, `PGPR`, `FASS`, `Central Lib`, `Science`, `Engineering`), `USER_ROLES`, `decodeJwtRole`, `decodeJwtUserId`, `validateSupplierForm` (name, zone, category, exact location, building, floor required) | none |
+| `src/pages/AdminLoginPage.tsx` | email, password, "Keep me logged in"; "Student Log In" link to `/` (hidden when served on port 5174) | none |
+| `src/pages/SuppliersPage.tsx`, `components/SupplierModals.tsx` | KPI cards, search (name, building, code, zone, exact location), filter modal (zones, categories), sort, table / cards, details modal, Add and Edit forms with the duplicate conflict (name, category, building, floor) shown, Deactivate / Activate, soft or permanent delete confirmation | none (handlers in `App.tsx`) |
+| `src/pages/UsersPage.tsx`, `components/UserModals.tsx` | KPI cards (admins, students), search (username, email), role filter, sort, Disable / Reinstate, Upgrade / Downgrade confirmation, Delete confirmation and success dialogs | none |
+| `src/pages/OrdersPage.tsx`, `components/OrderActionModal.tsx`, `components/OrderStatusBadge.tsx` | KPI cards (total, open, accepted, in transit, delivered, completed, cancelled / expired / rejected, total reward credits), search (code, item, drop-off, supplier name, requester or courier id), status and zone filters, sort, per-status action buttons (incl. "Force Complete" and "Dispute Cancel" side by side on `DELIVERED` rows), the action dialog | none |
+| `src/pages/HealthPage.tsx` | a fixed list of the five services with port and storage, each labelled ONLINE | **none** (static; no health probe) |
+| `src/pages/AuditPage.tsx` | static text about storage, RBAC and soft delete | **none** |
+| `src/components/AdminSidebar.tsx`, `AdminHeader.tsx` | navigation (opening Orders or Users fetches them), role badge, refresh button for the current section, "+ Add" on Suppliers, the success / error alert banner, the mobile drawer; the sidebar footer reads "API Gateway (:8080) Live" (static text) | none |
+
+### Pages
+
+| Page (nav label) | Shows and does | API |
+|---|---|---|
+| Login gate | refuses a non-`ADMIN` token (`FORBIDDEN_ROLE`, "this portal is for Administrators only"); "Keep me logged in"; page reload restores the session by silent refresh if the role is `ADMIN` | `/api/auth/login`, `/refresh`, `/logout` |
+| Campus Suppliers (M3) | table at desktop width, cards at mobile width; search, filter modal, sort by column, pagination, details modal; Add / Edit modals with required-field checks and the duplicate conflict (same category, building and floor) shown; Deactivate / Activate; soft delete (`isActive=false`) or permanent delete behind a confirmation | `GET` / `POST /api/suppliers`, `PUT /:id`, `PATCH /:id/toggle`, `DELETE /:id[?permanent=true]` |
+| Errands & Orders | every errand (`status=ALL`, up to 100), filter by zone and status (incl. `PENDING` and `REJECTED` badges), search. Actions by status: `OPEN` cancel; `ACCEPTED` Unassign Courier (back to `OPEN`) or cancel; `IN_TRANSIT` cancel; `DELIVERED` "Force Complete" (admin complete) or "Dispute Cancel" (admin cancel); `PENDING`, `REJECTED`, `COMPLETED`, `CANCELLED`, `EXPIRED` no action. Each action needs an audit reason and sends the order's `expectedVersion` | `GET /api/orders`, `POST /api/orders/:id/admin/cancel`, `/admin/complete`, `/admin/unassign` |
+| Users | list, search, role filter, sort; Disable / Reinstate; Upgrade / Downgrade behind a confirmation; Delete behind a confirmation checkbox. Deleting the admin's own account clears the local session. The API's 403 / 409 messages (own role, last admin) are shown as returned | `GET /api/users`, `PATCH /:id/toggle-status`, `PATCH /:id/toggle-role`, `DELETE /:id` |
+| Microservice Health | the fixed list above, all ONLINE | **none** |
+| Audit & Disputes | static text | **none** |
+
+Verified in the browser driver: UA1–UA16 (1440 px), UM1–UM3 (390 px).
 
 ### Admin action with expectedVersion
 
@@ -128,8 +316,8 @@ sequenceDiagram
   participant OS as order-service (via the gateway)
   P->>OS: GET /api/orders with status=ALL, limit=100 (authFetch)
   OS-->>P: OrderDTO[] with version per order
-  A->>P: Cancel / Complete / Unassign on a row
-  P->>P: openOrderAction: modal with a reason box, isConflictError false
+  A->>P: Cancel / Dispute Cancel / Force Complete / Unassign on a row
+  P->>P: openOrderAction: dialog with the escrow note, "Expected Version n" and a reason box
   A->>P: type the reason, confirm
   alt reason empty after trim
     P-->>A: An administrative audit reason is required.
@@ -137,76 +325,24 @@ sequenceDiagram
     P->>OS: POST /api/orders/:id/admin/cancel | complete | unassign<br/>{reason, expectedVersion: order.version} (authFetch)
     alt 200
       OS-->>P: {success, data: OrderDTO, message}
-      P->>P: replace that row with data, green alert with message, close the modal
+      P->>P: replace that row with data, green alert with message, close the dialog
     else 409 (state or version changed meanwhile)
       OS-->>P: {success false, error}
-      P->>P: isConflictError true, show the error text as returned, fetchOrders() to reload the list, modal stays open
+      P->>P: isConflictError true, amber banner with the error text, fetchOrders() in the background, dialog stays open with a reload-and-close button
     else other error
       OS-->>P: {error}
-      P->>P: show the error text in the modal
+      P->>P: red banner with the error text
     end
   end
 ```
 
-`fetchOrders` asks for every status with the service's maximum page (`limit=100`) and keeps each order's `version`; `handleExecuteOrderAction` sends that `version` back as `expectedVersion`, which `order.repository.ts` compares with the stored row inside the transaction (409 on mismatch, also 409 if the status is no longer one the action allows). On a 409 the portal marks the dialog as a conflict, prints the service's message and reloads the list in the background so the admin sees the current state before trying again; the dialog is not closed. Which buttons appear depends on the row's status (see the Errands & Orders row in the table below).
+`fetchOrders` asks for every status with the service's maximum page (`limit=100`) and keeps each order's `version`; `handleExecuteOrderAction` sends that `version` back as `expectedVersion`, which `order.repository.ts` compares with the stored row inside the transaction (409 on mismatch, also 409 if the status is no longer one the action allows). On a 409 the portal marks the dialog as a conflict, prints the service's message and reloads the list in the background so the admin sees the current state before trying again; the dialog is not closed.
 
-## Student app (`apps/student-app`, :5173)
+## What the apps do not do on main @ 1bcd842
 
-Mobile-first UI for requesters and couriers: a bottom tab bar at phone width, a top navigation bar at desktop width.
-
-### Header
-
-| Element | Source |
-|---|---|
-| Available credits (`<n> C`) and `Escrow: <n> C Held` | `GET /api/credits/wallet` |
-| Bell with unread badge (`9+` above nine); opens Alerts | `GET /api/notifications` and the WebSocket |
-| `WS Hub: <status>` line | socket state; hidden when built with `VITE_SHOW_WS_STATUS=false` |
-
-### Tabs
-
-| Tab | Shows | API |
-|---|---|---|
-| Login / Sign up gate | Log In (email, password, "Keep me logged in" for the 30-day session) and Sign Up (auto-login on success); error box with code and message. Any role is let in. On load a silent `POST /api/auth/refresh` restores the session. | `/api/auth/login`, `/register`, `/refresh` |
-| Feed (Errand Feed) | errand cards filtered by campus zone, with an "Accept Errand" button | **none**: sample errands held in app state; Accept changes the card locally |
-| Post (Post New Errand) | form: supplier from the live directory (active suppliers only), item description, drop-off spot, notes, reward; checks the reward against available credits | **none** for the errand: "Preview Errand" adds a local card ("preview created. No credits reserved.") |
-| Spots | live supplier directory with search; a built-in list is shown only if the call fails | `GET /api/suppliers` |
-| Tasks (My Active Tasks) | the local errands where the user is requester or courier | **none** |
-| Alerts | the notification board (below) | `/api/notifications`, `/ws/` |
-| Profile | Profile Info (user id, username, email, role, status; only username editable), Delete Account, Credit Wallet & Ledger (available, held in escrow, total earned, recent ledger transactions: welcome grant, escrow hold, settlement, refund), log out | `GET` / `PATCH /api/users/me`, `DELETE /api/users/:id`, `GET /api/credits/wallet`, `GET /api/credits/ledger`, `POST /api/auth/logout` |
-
-The student app does not call `/api/orders` on main @ 7f2d972: creating, accepting and progressing errands is done through the Order Service API directly (and by the UAT drivers), not from this UI.
-
-### Notifications (`src/notifications/useNotifications.ts`, `NotificationBell.tsx`)
-
-| Behaviour | Detail |
-|---|---|
-| Socket | opens `/ws/` after login and sends `{ type: 'AUTH', token }` as the first frame; `AUTH_OK` carries the unread count, then the app reloads history over REST |
-| Push | each `NOTIFICATION` frame is added to the list, bumps the badge and shows a toast with a bell character and the title for 6 s |
-| Reconnect | backoff 1 s, 2 s, 4 s … up to 30 s; a 4401 after a successful `AUTH_OK` (token expiry, about every 15 minutes) refreshes the token and reconnects at once; history is reloaded over REST after every reconnect |
-| History and read state | `GET /api/notifications?limit=50`, `PATCH /api/notifications/:id/read`, `POST /api/notifications/read-all` |
-| Alerts board | errands a courier has acted on, newest first, grouped per errand under "Needs your confirmation", "Today" and "Earlier"; All / Unread filter; desktop two-pane (errand list, stage timeline), phone list-then-detail; stages Accepted, Picked up, Delivered; a "Next:" hint per errand ("your courier picks the items up" / "your courier delivers the items"); opening an errand marks it read; the delivered step's button opens Tasks |
-
-Verified in the browser driver: US1–US9 and US1A (390 px), UD1–UD5 (1440 px, incl. socket, badge, toast, Alerts, Unread filter). See [[Testing and Evidence]].
-
-## Admin portal (`apps/admin-portal`, :5174)
-
-Desktop-first; sidebar at desktop width, hamburger drawer at 390 px.
-
-| Page (nav label) | Shows and does | API |
-|---|---|---|
-| Login gate | refuses a non-`ADMIN` token (`FORBIDDEN_ROLE`, "this portal is for Administrators only"); "Keep me logged in"; page reload restores the session by silent refresh if the role is `ADMIN` | `/api/auth/login`, `/refresh`, `/logout` |
-| Campus Suppliers (M3) | table at desktop width, cards at mobile width; search, filter modal, sort by column, pagination (8 per page), details modal; Add / Edit modals with required-field checks (name, campus zone, category, exact location, building, floor) and the 409 duplicate shown; toggle availability; soft delete or permanent delete behind a confirmation | `GET` / `POST /api/suppliers`, `PUT /:id`, `PATCH /:id/toggle`, `DELETE /:id[?permanent=true]` |
-| Errands & Orders | every errand (`status=ALL`, up to 100), filter by zone and status, search by order code, items, drop-off, requester or courier id. Actions by status: `OPEN` cancel; `ACCEPTED` unassign courier (back to `OPEN`) or cancel; `IN_TRANSIT` cancel; `DELIVERED` cancel or complete. Each action needs an audit reason and sends the order's `expectedVersion` | `GET /api/orders`, `POST /api/orders/:id/admin/cancel`, `/admin/complete`, `/admin/unassign` |
-| Users | list, search, filter, sort; Disable / Reinstate, Upgrade / Downgrade, Delete behind a confirmation checkbox. Deleting the admin's own account clears the local session. The API's 403 / 409 messages (own role, last admin) are shown as returned | `GET /api/users`, `PATCH /:id/toggle-status`, `PATCH /:id/toggle-role`, `DELETE /:id` |
-| Microservice Health | a fixed list of the five services with port and storage, each labelled ONLINE | **none** (static; no health probe) |
-| Audit & Disputes | static text about storage, RBAC and soft delete | **none** |
-
-Verified in the browser driver: UA1–UA16 (1440 px), UM1–UM3 (390 px).
-
-## What the apps do not do on main @ 7f2d972
-
-- The student app has no order API calls: Feed, Post and Tasks work on local sample data.
-- No password-change screen in either app (`PUT /api/users/me/password` exists in the API).
-- No routing library; screens are state in `App.tsx`.
+- The student app has no errand detail screen; every action sits on a Tasks card (see above).
+- No password-change screen in either app.
+- No routing library; screens are state in each `App.tsx`.
 - A demoted admin keeps working in the portal until the next refresh returns a `STUDENT` token.
-- The admin portal's Health and Audit pages are static.
+- The admin portal's Health and Audit pages are static, and its sidebar's "API Gateway (:8080) Live" footer is static text (the gateway listens on :80).
+- The admin portal keeps a built-in supplier list (`FALLBACK_SUPPLIERS`) that is shown with an error banner when `GET /api/suppliers` fails; the student app shows an error with a retry button instead.

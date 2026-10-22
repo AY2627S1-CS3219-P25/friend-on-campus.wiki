@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
+Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: generate-jwt-keys prints to stdout (no --print), the three Debezium containers in the stack and in host-based dev, no debezium_cdc role, the seeded sample orders table, scripts/dev.mjs targets, test:acceptance now ends with uat-cdc.mjs, test-results/ outputs, the pitfalls table; docs/ links replaced by README links.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-21
 Scope: Synced with main @ 3fd1921 (PR #153): updated test commands (npm run test:e2e:api), per-service PostgreSQL roles, Debezium container note, and replaced removed docs/ links with README.md and Wiki links.
 Author review: <to be completed by yanhwee>
@@ -30,12 +34,16 @@ The containers run on `node:20-alpine`; they do not run the tests. New machine o
 ```bash
 git clone https://github.com/AY2627S1-CS3219-P25/friend-on-campus.git
 cd friend-on-campus
-npm install                                  # also generates every service's Prisma client
-npm run generate:jwt-keys -- --print > .env  # once; .env is git-ignored, never commit it
-docker compose up --build                    # postgres, rabbitmq, debezium, 5 services, 2 apps, nginx gateway
+npm install                          # also generates every service's Prisma client
+npm run generate:jwt-keys > .env     # prints JWT_PRIVATE_KEY and JWT_PUBLIC_KEY; .env is git-ignored, never commit it
+docker compose up --build            # postgres, rabbitmq, 5 services, 3 debezium connectors, 2 apps, nginx gateway
 ```
 
-On every boot each backend container runs `prisma migrate deploy`, then its seed (user, supplier, credit, order; notification has no seed), then `exec node dist/index.js`. `docker/postgres-init/` creates the five empty databases and their least-privilege PostgreSQL roles (`user_svc`, `supplier_svc`, `order_svc`, `credit_svc`, `notification_svc`, `debezium_cdc`). The gateway starts last: it waits until all five services and both apps report healthy.
+`npm run generate:jwt-keys` only prints the two lines (PR #158; there is no `--print` flag or clipboard copy any more). For host-based work copy `.env.example` to `.env` first and paste the two lines into it, as the README does; for a Compose-only run the redirect above is enough because every other variable has a default in `docker-compose.yml`.
+
+Thirteen containers. On every boot each backend container runs `prisma migrate deploy`, then its seed (user, supplier, credit, order; notification has no seed), then `exec node dist/index.js`. `docker/postgres-init/01-init-databases.sql` creates the five empty databases, each owned by its own role (`user_svc`, `supplier_svc`, `order_svc`, `credit_svc`, `notification_svc`), and revokes `CONNECT` from `PUBLIC`; the services connect with those roles. Three Debezium Server 2.7 containers, `campuserrand-debezium-user`, `campuserrand-debezium-order` and `campuserrand-debezium-credit`, tail the `user_db`, `order_db` and `credit_db` outbox tables and publish every event to RabbitMQ; each starts after postgres, rabbitmq and its own service are healthy. No service publishes to the broker itself. The gateway waits until all five services and both apps report healthy.
+
+**Existing volumes from before 2026-10-20:** the init SQL only runs on an empty `postgres_data` volume (#124), and the consumers now declare quorum queues where the old volume holds classic ones (#145). Run `docker compose down -v` once before `up --build`; API-created data is lost.
 
 ## Where things are
 
@@ -46,8 +54,10 @@ On every boot each backend container runs `prisma migrate deploy`, then its seed
 | API through the gateway | http://localhost/api/auth, /api/users, /api/suppliers, /api/orders, /api/credits, /api/notifications |
 | WebSocket (notifications) | ws://localhost/ws/ |
 | Services directly | user :8001, supplier :8002, order :8003, credit :8004, notification :8005 (each has `GET /health`) |
-| PostgreSQL | :5432, user `postgres`, password `postgres`; `docker exec -it campuserrand-postgres psql -U postgres` |
+| Supplier images | http://localhost/images/ (static files served by the gateway, since #124) |
+| PostgreSQL | :5432, superuser `postgres` / `postgres`; `docker exec -it campuserrand-postgres psql -U postgres`. Per-service roles `<service>_svc` / `<service>-service-dev` (for example `order_svc` / `order-service-dev` on `order_db`) |
 | RabbitMQ | AMQP :5672, vhost `campus`; management UI http://localhost:15672 (`campus_admin` / `campus-admin-dev`) |
+| Debezium | no host ports; `docker compose logs debezium-user debezium-order debezium-credit` |
 
 ## Seed accounts
 
@@ -59,24 +69,42 @@ All with password `Password123!`. Log in with the email.
 | bob | bob@u.nus.edu | STUDENT | 100 |
 | admin | admin@nus.edu.sg | ADMIN | 100 |
 
-The user seed runs on every container boot and resets these three accounts' username, role and password (not `status`). The supplier seed resets the 21 seeded suppliers from `data/csv/supplier-seed-data.csv`. The credit seed logs in as each of the three accounts through the User Service and initialises their wallets with 100 credits once. The order seed inserts sample errands only when `order_db` has no orders. Rows created through the API or UI are left alone. A newly registered account gets its 100 credits from the `user.registered` event (welcome grant in the Credit Service).
+The user seed runs on every container boot and resets these three accounts' username, role and password (not `status`). The supplier seed resets the 21 seeded suppliers from `data/csv/supplier-seed-data.csv`. The credit seed logs in as each of the three accounts through the User Service and initialises their wallets with 100 credits once. Rows created through the API or UI are left alone. A newly registered account gets its 100 credits from the `user.registered` event (welcome grant in the Credit Service), which reaches the Credit Service through `debezium-user`.
+
+The order seed (`services/order-service/src/database/seed.ts`, #126) runs only when `SEED_SAMPLE_ORDERS=true` (the Compose default) and inserts four `OPEN` errands with `createMany({ skipDuplicates: true })`, so rows with the same `orderCode` are never re-inserted:
+
+| Code | Items | Supplier name | Reward | Expires |
+|---|---|---|---|---|
+| ORD-98214 | 1x Chicken Rice + 1x Iced Lemon Tea | Fine Food (UTown) | 15 | 180 days after seeding |
+| ORD-54312 | 2x Yong Tau Foo dry with bee hoon | The Deck (Arts Canteen) | 20 | 180 days |
+| ORD-76128 | 1x Iced kopi and 2x kaya toast | Fine Food (UTown) | 12 | 180 days |
+| ORD-86429 | 1x Vegetarian rice with tofu | The Deck (Arts Canteen) | 18 | 180 days |
+
+Their `requesterId` (`20000000-0000-4000-8000-00000000000{1,2}`) and `supplierId` (`10000000-…`) are fixed UUIDs that do not match the seeded users or suppliers (those get random ids), so no seeded account is their requester and no escrow is held for them. Any student can accept them from the Feed; alice and bob can also post their own.
+
+Root shortcut for host-based seeding: `npm run db:seed` runs the user, supplier, order and credit seeds in that order.
 
 ## Host-based development
 
-Run the backing services in Docker and one service or app (or all via `npm run dev`) on the host:
+Run the backing services in Docker and one service or app on the host:
 
 ```bash
 docker compose up postgres rabbitmq -d
-npm run dev                                                # all 5 services + 2 apps concurrently
-npm run dev:user | dev:supplier | dev:order | dev:credit | dev:notif | dev:student | dev:admin
-npm run db:migrate --workspace=@campus-errand/<service>   # prisma migrate dev; only after a schema change
-npm run db:seed    --workspace=@campus-errand/<service>
-npm run typecheck                                          # all workspaces; run after every code change
+npm run dev                      # scripts/dev.mjs: all 5 services + 2 apps in parallel, prefixed logs
+npm run dev:services             # user supplier order credit notif
+npm run dev:apps                 # student admin
+npm run dev -- user supplier     # any subset of: student admin user supplier order credit notif
+npm run dev -w services/order-service                      # one workspace, plain npm
+npm run db:migrate --workspace=@campus-errand/<service>   # scripts/prisma-migrate.mjs <service> dev; only after a schema change
+npm run db:seed    --workspace=@campus-errand/<service>   # or npm run db:seed at the root for all four seeds
+npm run typecheck                                          # all 10 workspaces; run after every code change
+docker compose up --no-deps -d debezium-user debezium-order debezium-credit   # after the user, order and credit migrations: publishes the outboxes of host-run services
 ```
 
-- Each service defaults to `localhost:5432/<its db>` and `amqp://<service account>@localhost:5672/campus` (see [[Deployment and Configuration]]).
+- Each service defaults to `localhost:5432/<its db>` as its `<service>_svc` role; order, credit and notification default to `amqp://<service account>@localhost:5672/campus` (the User Service has no broker setting). Every service and app reads the single root `.env` (`src/config.ts` and `src/database/client.ts` load it; the per-service `.env.example` files are gone since #125). Variables on [[Deployment and Configuration]].
 - The Vite dev servers proxy `/api/*` and `/ws` to the services' localhost ports; set `GATEWAY_URL` to send everything through the gateway instead. In Compose the apps are built static assets served by per-app nginx, not Vite.
 - To run a host service in place of its container, stop the container first (`docker compose stop <service>`), or the port is taken.
+- `npm install` runs `postinstall`, which is `db:generate` in every workspace that has it (the Prisma clients under `src/generated/`, git-ignored).
 
 ## Running the tests
 
@@ -85,23 +113,29 @@ Short version; details on [[Testing and Evidence]].
 | Command | Needs |
 |---|---|
 | `npm run test:unit` | Node only |
-| `npm run test:integration`, `test:messaging`, `test:migration`, `test:seed` | PostgreSQL (and RabbitMQ for messaging) plus the test database variables in [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md) (`CREDIT_TEST_DATABASE_URL`, `ORDER_TEST_DATABASE_URL`) |
-| `npm run test:acceptance`, `test:e2e:ui` | the full stack up and healthy |
-| `npm run test:e2e:api` | Postgres up and seeded; ports 8001/8002 free (it starts user and supplier itself) |
-| `npm test` | Docker only; runs every category in its own Compose project and removes it afterwards |
+| `npm run test:integration`, `test:messaging`, `test:migration`, `test:seed` | PostgreSQL (and RabbitMQ for messaging) plus migrated `_test` databases and the `*_TEST_*` variables listed under "CI & Test-Suite Conventions" in [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md); the order-service messaging suite also needs a Credit CDC connector on the credit test database (`scripts/ci/wait-for-cdc.mjs`, `SAGA_TEST_EXCHANGE`) |
+| `npm run test:acceptance`, `test:e2e:ui` | the full stack up and healthy (`test:acceptance` runs `uat-d2-api.mjs`, `uat-notifications.mjs`, then `uat-cdc.mjs`, which registers a user and posts and cancels an order through the gateway to check all three Debezium connectors) |
+| `npm run test:e2e:api` (the `test:d2` alias was removed by #151) | Postgres up and seeded; ports 8001/8002 free (it starts user and supplier itself) |
+| `npm test` | Docker only; runs every category in its own Compose project (including the test Credit CDC connector) and removes it afterwards |
+
+The drivers write their JSON results and the browser screenshots under the git-ignored root `test-results/` (`test-results/screenshots/`, `test-results/uat-d2-ui-results.json`, `test-results/uat-cdc-results.json`, …) since #150; `UAT_OUT` and `SHOTS` override the paths.
 
 ## Pitfalls
 
 | Symptom | Cause and fix |
 |---|---|
-| `docker compose up` refuses to start | `.env` has no `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`. Run `npm run generate:jwt-keys -- --print > .env`. |
+| `docker compose up` refuses to start | `.env` has no `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`. Run `npm run generate:jwt-keys` and put the two printed lines in `.env`. |
 | Postgres or RabbitMQ container cannot bind 5432 / 5672 | A native PostgreSQL or RabbitMQ already owns the port. Stop it, or add a Compose override that maps the containers to other host ports (for example 5440 and 5673) and point host-run services' `DATABASE_URL` / `RABBITMQ_URL` at those. |
 | 502 from `/api/*` after restarting one service | nginx resolved the container addresses when it started. Restart the gateway too (`docker compose restart api-gateway`), or the whole stack. |
-| `docker stop` takes 10 s and kills a service | `init: true` was removed from a backend in `docker-compose.yml`. Keep it. |
+| `docker stop` takes 10 s and kills a service | `init: true` was removed from a backend in `docker-compose.yml`. Keep it (CLAUDE.md §4). |
 | RabbitMQ exits with `eacces` on `.erlang.cookie` | A root-owned cookie in the `rabbitmq_data` volume. The health check runs as `su-exec rabbitmq` to prevent it; the container's entrypoint repairs ownership on start. If it persists, remove the volume. |
 | Order Service exits with `FATAL: JWT_PUBLIC_KEY is not set` | Host run without the public key. Put the keys in `.env`, or set `ORDER_DEV_AUTH=1` to accept an `x-user-id` header instead of a token (development only). |
 | Changing `VITE_SHOW_WS_STATUS` has no effect | It is a build argument of the student-app image. Rebuild: `docker compose up --build student-app`. |
-| `npm run test:e2e:api` tests the wrong thing | It starts user-service and supplier-service on 8001/8002 itself. Stop the Compose containers and any `npm run dev:user` / `dev:supplier` first. |
+| `npm run test:e2e:api` tests the wrong thing | It starts user-service and supplier-service on 8001/8002 itself. Stop the Compose containers and any `npm run dev -- user supplier` first. |
 | Migration fails on an old volume | A supplier saved without `building` / `floor` before #93. `docker compose down -v` recreates the volumes (and loses API-created data). |
+| Services fail to connect as `*_svc` after pulling #124, or a consumer fails declaring its queue after #145 | The roles are created only when the `postgres_data` volume is initialised, and quorum queues cannot replace the old classic queues in `rabbitmq_data`. `docker compose down -v` once, then `up --build`. |
+| `npm run test:d2` is "missing script" | Removed by #151; use `npm run test:e2e:api`. |
+| A new order stays `PENDING`, a new account has no wallet, or notifications never arrive in host-based dev | No service publishes its outbox any more (#144, #156); the `debezium-user`, `debezium-order` and `debezium-credit` containers do. Run the migrations, then `docker compose up --no-deps -d debezium-user debezium-order debezium-credit`. |
+| A Debezium container restarts in a loop with a `NullPointerException` on the order connector | `docker/debezium/application.properties` must keep `route.topic.replacement=\\${routedByValue}` with two backslashes (#155). |
 
-Full detail: [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md), [[Deployment and Configuration]], [[Testing and Evidence]].
+Full detail (main @ 1bcd842): [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md) (Quick Start, Local Development Workflow, Testing & Verification), [`CLAUDE.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/CLAUDE.md) sections 4 and 5, [[Deployment and Configuration]], [[Testing and Evidence]].
