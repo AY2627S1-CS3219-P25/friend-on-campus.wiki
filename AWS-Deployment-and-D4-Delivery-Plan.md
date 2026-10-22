@@ -3,13 +3,14 @@ AI Assistance Disclosure:
 Tool: Codex, 2026-10-22
 Original scope: Repository/wiki review and broad AWS deployment proposal.
 Revision scope: Reduced D4 deployment design, feature scope, workload estimates, dependency gates and submission plan for a 2–3 week window.
+Illustration revision: Expanded AWS topology, container, event, release and recovery explanations with official AWS icons; preserved the D4 scope, owners and delivery gates.
 Publication scope: Published the existing revised document to the GitHub Wiki at Reallyeasy1's request, with page navigation and an explicit proposal status. No implementation or human review is claimed.
 Author review: Pending. Estimates and recommendations require team validation. This document does not claim implementation, test results or team availability.
 -->
 
 # Friend on Campus — AWS Design and D4 Delivery Plan
 
-**Revision:** 2 — delivery within 2–3 weeks
+**Revision:** 3 — illustrated AWS design; delivery within 2–3 weeks
 
 **Planning date:** 22 October 2026
 
@@ -61,7 +62,7 @@ This reduces physical deployment scope. Services still run as separate processes
 
 ## 2. Verified starting point and delivery obligations
 
-The repository was rechecked at main commit [`52d791e4eea28ce7d817f025ef096f8d96bda467`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/52d791e4eea28ce7d817f025ef096f8d96bda467). The wiki remained at `309a36156c5aee8a7d2a17c8b57addb638681930`. Chat PR [#148](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/148) was still open/unmerged at head `7622df52e8b219dbac32c3d3b64154e5d08e91e0`. These are review snapshots, not deployment evidence. [R1–R4]
+The repository was rechecked at main commit [`52d791e4eea28ce7d817f025ef096f8d96bda467`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/52d791e4eea28ce7d817f025ef096f8d96bda467). The original wiki review used `309a36156c5aee8a7d2a17c8b57addb638681930`; this illustration revision updates the subsequently published page from wiki commit `ade7fd1`. Main was rechecked at the same commit for this revision. Chat PR [#148](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/148) was still open/unmerged at head `7622df52e8b219dbac32c3d3b64154e5d08e91e0`. These are review snapshots, not deployment evidence. [R1–R4]
 
 Existing assets include five backend services, two built React frontends, NGINX, PostgreSQL with five service databases, RabbitMQ, three Debezium publishers, and substantial CI coverage. Admin functionality already exists. Chat has a branch to finish. No cloud deployment definitions were found on reviewed main. Open issues are not completion counts: some contain implemented work with missing evidence or remaining acceptance criteria.
 
@@ -120,88 +121,260 @@ The optional expiry slice must distinguish genuine OPEN expiry from expiry befor
 
 ## 4. D4 AWS deployment design
 
+**Read this as a proposed deployment, not a report of infrastructure already running.** The design still uses one EC2 host and the existing Compose stack. The additional diagrams explain that decision; they do not add new features to the 2–3 week plan.
+
+Start with **4.1** for the AWS layout and **4.2** for the containers. Read **4.3** to follow a student-facing event, **4.5–4.6** to understand releases, and **4.7–4.8** for recovery. The configuration and evidence tables turn each drawing into implementation work.
+
+### 4.1 The AWS layout: one public entry point, one application host
+
+![AWS network diagram: HTTPS enters an Application Load Balancer spanning two public subnets, then reaches one EC2 host on port 8443. ACM supplies the public certificate and retained EBS holds application state.](https://github.com/user-attachments/assets/54356da9-6726-4262-bb0f-5669544834a1)
+
+**Walk through the diagram:**
+
+1. A student opens the team's domain. Its DNS record points to the **Application Load Balancer (ALB)**. The existing DNS provider is sufficient; Route 53 is optional.
+2. The ALB accepts **HTTPS and secure WebSocket connections on port 443**. **AWS Certificate Manager (ACM)** supplies the browser-facing certificate.
+3. The ALB forwards requests to NGINX on **EC2's private IP, port 8443, using HTTPS**. A security-group rule permits this connection only from the ALB.
+4. NGINX routes requests to the correct frontend or backend container. The application services and stateful containers all run on that one EC2 host.
+5. A separate encrypted **Elastic Block Store (EBS)** volume keeps the database, broker and CDC state when containers are replaced.
+
+An **Availability Zone (AZ)** is an isolated location within an AWS Region. An ALB requires subnets in at least two AZs, which explains the two subnet boxes. The application still has **one host failure domain**: there is no second EC2 instance or standby database in AZ B. The EBS box shows its attachment and AZ relationship, not a public network endpoint. [W8, W9]
+
+EC2 is deliberately in a **public subnet**, with a public IPv4 address for outbound access through an Internet Gateway. The inbound rules below prevent students from bypassing the ALB. This avoids introducing NAT gateways or private endpoints during D4. It supports planned maintenance and recovery, not zero-downtime operation.
+
+| Name / symbol in the drawings | Plain-language purpose | D4 responsibility |
+|---|---|---|
+| EC2 | The virtual machine running Docker Compose | Team maintains Linux, Docker, application processes and capacity |
+| ALB + ACM | Public HTTPS entry point and certificate | AWS runs the services; team configures domain validation, listeners, targets and rules |
+| VPC + subnets + security groups | Network boundaries and permitted connections | Team records routes and allowed traffic |
+| EBS + snapshots | Persistent disk and recoverable checkpoints | Team chooses mounts, backup timing, retention and restore procedure |
+| Elastic Container Registry (ECR) | Stores tested container images | Team publishes and retains the exact release digests |
+| Systems Manager (SSM) | Administration and deployment without inbound SSH | Team configures SSM Agent, permissions and release commands |
+| Parameter Store | Stores protected configuration values | Team supplies, versions and restricts access to secrets |
+| Identity and Access Management (IAM) | Controls which AWS actions an identity may perform | Separate permissions for GitHub deployment and the EC2 host |
+| CloudWatch | Central logs, metrics and alarms | Team installs/configures collection and chooses useful signals |
+| Bedrock | Model invocation for the optional natural-language draft path | Order Service calls one approved model; manual creation remains usable |
+
+The illustrations use [official AWS architecture icons](https://aws.amazon.com/architecture/icons/). Icons identify AWS services; plain boxes identify project components. Each arrow is labelled: request traffic, deployment commands, events and storage mounts are different relationships. [W10]
+
+### 4.2 Inside EC2: reuse the existing service boundaries
+
+![EC2 runtime diagram: NGINX routes to two built frontends and backend containers; PostgreSQL, three Debezium publishers and RabbitMQ share retained storage; only Order calls Bedrock.](https://github.com/user-attachments/assets/c9faa0f5-52a2-4a8f-a93b-01497f1cd997)
+
+NGINX is the **only container with a published host port** in the proposed production configuration. The frontends are built static applications, not development servers. User, Supplier, Order, Credit and Notification remain separate backend processes. Add Chat only after its integration gate passes.
+
+One PostgreSQL engine hosts separate service-owned databases and credentials; add `chat_db` when Chat is integrated. Colocation does not permit one service to read another service's tables. RabbitMQ remains one broker. Its queue settings do not create a second broker or protect against host loss.
+
+There are **three Debezium publishers: User, Order and Credit**. Each reads its database's write-ahead log (WAL) and publishes committed outbox events. Preserve these connectors, their offsets and the PostgreSQL replication slots. Do not add a polling publisher or a fourth Chat connector as part of this deployment. [R1–R3]
+
+| Request path | Destination | Deployment detail |
+|---|---|---|
+| `/` | Student frontend | Built assets, same public origin as the API |
+| `/admin/` | Admin frontend | Backend authorization remains mandatory |
+| `/images/` | Packaged supplier images | Include in the gateway release artifact |
+| `/api/auth/`, `/api/users` | User Service | Verify login, cookies, refresh and logout through HTTPS |
+| `/api/suppliers`, `/api/orders`, `/api/credits` | Respective service | Preserve the gateway's denial of public `/api/credits/escrow` access |
+| `/api/notifications` | Notification Service | Persisted history remains available after reconnect |
+| `/ws/` on reviewed main | Notification Service | Preserve upgrade headers and test heartbeat/reconnect |
+| Chat HTTP and socket routes | Chat Service, when integrated | Agree explicit paths; place any more-specific Chat socket route before the existing generic `/ws/` rule |
+| Minimal `/healthz` | NGINX | Proposed ALB target probe; expose no internal diagnostics |
+
+This table distinguishes current routes from proposed production changes. Reviewed main still listens on HTTP port 80 and publishes several development ports. **HTTPS 8443 and the production-only port layout must be implemented and verified.** [R1, R10]
+
+Bedrock is an AWS service outside EC2. Order calls it over HTTPS for a draft; the browser receives the draft, not AWS credentials. Credit estimation remains a module in Credit Service. Neither enhancement needs another microservice. See Section 5 for their bounded definitions of done.
+
+### 4.3 Follow an event: an accepted errand becomes a notification
+
+The sequence below is the delivery contract to preserve and verify during migration. It groups Order with its database to keep the drawing readable; **CDC reads PostgreSQL's WAL, not an HTTP endpoint on Order**. Browser HTTP and WebSocket connections pass through the ALB and NGINX, omitted here so the event order is clear.
+
 ```mermaid
-flowchart TB
-    Browser["Student and admin browsers"] -->|"HTTPS and WSS"| ALB["ALB with ACM certificate"]
-    subgraph Host["One EC2 host in Singapore"]
-        ALB -->|"HTTPS 8443"| Gateway["Existing NGINX gateway"]
-        Gateway --> Apps["Student and admin apps"]
-        Gateway --> Services["Five core services plus Chat"]
-        Services --> PG["PostgreSQL: service-owned databases"]
-        Services <--> MQ["RabbitMQ"]
-        PG --> CDC["Three Debezium connectors"]
-        CDC --> MQ
-        PG --- Disk["Encrypted EBS data volume"]
-        MQ --- Disk
-        CDC --- Disk
+sequenceDiagram
+    participant C as Courier
+    participant O as Order + DB
+    participant E as CDC + RabbitMQ
+    participant N as Notification
+    participant R as Requester
+    C->>O: Accept errand via HTTPS
+    O->>O: Commit state and outbox together
+    O-->>C: Acceptance response
+    E->>O: Read committed outbox through WAL
+    E->>N: Deliver event, possibly more than once
+    N->>N: Deduplicate and persist notification
+    N-->>E: Acknowledge durable processing
+    opt Requester is connected
+        N-->>R: Best-effort WebSocket update
     end
-    Services -->|"Draft generation only"| Model["Amazon Bedrock"]
+    R->>N: Fetch history after reconnect
+    N-->>R: Persisted notifications
 ```
 
-This has one host failure domain. It supports planned maintenance and recovery, not zero downtime. Use synthetic demonstration data. Do not present it as ready for an unrestricted campus launch.
+The acceptance response does not wait for the requester to be online. A disconnected socket must not erase the notification. A replayed event must not create a second visible item. Acknowledgement and live delivery must be arranged so that a lost WebSocket update can be recovered from history. Check the actual consumer and transaction boundaries against this contract; the drawing is not evidence that all edge cases already pass.
 
-### Resources and connectivity
+The same cloud infrastructure carries existing order/credit events. **An order event is not proof that credits have settled or been refunded**; use Credit's authoritative state and the wording rules in Section 3. Full notification preferences, matching and receipt events remain deferred.
 
-| Resource | D4 configuration |
+### 4.4 Network and HTTPS configuration
+
+| Source → destination | Port / protocol | Required rule |
+|---|---|---|
+| Browser → ALB | TCP 443 / HTTPS, WSS | Public listener; optional port 80 only redirects to HTTPS |
+| ALB security group → EC2 security group | TCP 8443 / HTTPS | Only application ingress on the host; ALB targets the private IP |
+| EC2 → AWS service endpoints | TCP 443 / HTTPS | SSM, ECR, ECR's S3 image layers, Parameter Store, CloudWatch and approved Bedrock calls |
+| EC2 → required host services | DNS, time sync and approved package sources | Document bootstrap/OS requirements; do not accidentally block them with an incomplete egress rule |
+| Administrator → SSM → EC2 Agent | Outbound agent connection | No inbound SSH rule; no shared SSH key |
+| Container → container | Existing Docker service ports | Internal networks only; no host publication of PostgreSQL, AMQP, broker management or backend ports |
+
+Security groups are stateful: reply traffic for permitted connections does not need a second public inbound rule. For this short deployment, ordinary outbound HTTPS plus documented host-service access is sufficient; domain-filtering infrastructure is outside scope. [W1, W11, W14]
+
+**Two TLS connections:** the browser-facing certificate is attached to the ALB in its Region. NGINX needs its own server certificate and protected key for the ALB-to-host connection; attaching ACM to the ALB does not configure NGINX. ALB supports HTTPS targets without validating the target certificate. This provides encrypted transport with security-group-based isolation, not mutual TLS or target-certificate identity verification. Record certificate expiry and renewal responsibilities. [W3, W15]
+
+**Health and maintenance are separate:** the ALB probe should check a minimal gateway endpoint. Probe service readiness privately and exercise dependencies in the release smoke test. Remove or protect the current detailed `/api/health/...` routes; hide an unsecured admin health panel until its authorization is fixed. An ALB can **fail open when all targets are unhealthy**, so failing a probe is not a maintenance mechanism. Use an explicit ALB fixed `503` maintenance response, with a tested operator-only validation route, before quiescing the system. [R10, W12]
+
+Start with a **120-second ALB idle timeout** and roughly **30-second WebSocket heartbeat**, align NGINX timeouts, and test disconnect/reconnect through the real domain. These are proposed settings, not measured guarantees. Keep one Notification and one Chat process; sticky sessions alone would not supply cross-instance message routing. [W4]
+
+### 4.5 Configuration and permissions: who can do what?
+
+| Identity | Minimum intended access | Boundary to preserve |
+|---|---|---|
+| GitHub release role | Publish to project ECR repositories; invoke the chosen deployment command on the designated EC2 instance; inspect its result | OIDC trust restricted to this repository and approved ref/environment, with the expected audience; no permanent AWS keys |
+| EC2 instance role | Pull project images; read required parameters; decrypt only where needed; report logs/metrics; participate in SSM | Host-wide permission boundary, not separate per-container IAM roles |
+| Checkpoint/recovery operator | Snapshot the designated data volume, inspect completion and perform the documented restore/cutover | Separate provisioning/recovery authority from routine image publication; record destructive cleanup decisions |
+| Application DB users | Own service database and necessary privileges | No shared application superuser or cross-service table reads |
+
+GitHub's OIDC token supplies temporary AWS credentials after its trust policy matches. Pin the deployment to an approved commit/environment and retain the existing CI gates. Use SSM for administration. Require IMDSv2 and verify that the intended server-side AWS SDK can obtain the instance role from its container; do not solve access problems by inserting access keys into frontend configuration. [W2, W6]
+
+Choose **Parameter Store SecureString** for this proposal, or reuse Secrets Manager if already established; do not maintain both. Names such as `/foc/d4/order/database-url` are illustrative references, never values. Inject credentials consistently into services, RabbitMQ definitions and CDC configuration. Record parameter versions needed for recovery without putting their values in the release manifest.
+
+Fetch configuration into restricted, untracked host files and mount/inject only what each component needs. Never publish secrets as `VITE_*` variables, bake them into images, or print the rendered secret-bearing configuration in CI logs. Remove default/test credentials and **automatic account/password/role resets from normal startup**; `SEED_SAMPLE_ORDERS=false` alone does not remove other seeding behavior.
+
+### 4.6 A release from GitHub to EC2
+
+![Release diagram: GitHub Actions obtains an OIDC role, publishes tested ECR images and invokes Systems Manager. EC2 pulls exact digests, reads configuration and sends telemetry to CloudWatch.](https://github.com/user-attachments/assets/9ad8ea75-9162-47d1-b9a3-e6e5bb449ddd)
+
+The numbers show a logical workflow, not separate machines. GitHub uses the assumed IAM role to call AWS; IAM does not itself run the deployment. The SSM connection represents command delivery through the agent's outbound connection, not an inbound port. Configuration is loaded **before** migrations and container startup; the numbered side connections identify responsibilities rather than prescribing that ordering.
+
+**Build once, promote deliberately:** after required CI checks pass for the selected commit, publish images to ECR and produce a release manifest. Store that manifest as a versioned CI/release artifact and retain an operator-accessible copy. It should identify the source commit, every image digest, Compose/gateway configuration revision, migration version and configuration references. Use the same release artifacts locally and in AWS; do not rebuild on EC2 or deploy the latest branch tip accidentally.
+
+| Release step | What the script/operator does | Stop condition |
+|---|---|---|
+| 1. Prepare | Acquire deployment lock; verify mount, free space, SSM connectivity and selected manifest; fetch config and pre-pull images | Missing volume, inaccessible image/config or overlapping deployment |
+| 2. Checkpoint | Record previous manifest; enter explicit maintenance; quiesce and snapshot the stateful system as in 4.7 | Cannot establish a usable recovery point |
+| 3. Migrate | Restart only required infrastructure; keep application writers stopped; run each required migration once | Migration failure or incompatible rollback plan |
+| 4. Replace | Start the selected containers by digest; wait for private readiness; reload NGINX so replaced upstream IPs resolve correctly | Unhealthy dependency, startup loop or gateway error |
+| 5. Verify | Through the restricted validation route, test public-domain HTTPS, login, a core journey, notifications and integrated Chat | External smoke test or authorization failure |
+| 6. Reopen | Remove maintenance rule; record manifest, checkpoint, test result and operator | Keep maintenance active until the chosen release is verified |
+
+Use additive, backward-compatible migrations. A failed compatible release rolls back **images and configuration while keeping current data**. If the schema prevents rollback, keep maintenance active and use the reviewed repair/recovery procedure. Never automatically restore old financial state, reverse migrations blindly, or run `docker compose down -v` in the cloud release script.
+
+Manual promotion is enough for D4; automatic deployment on every merge would interrupt integration and rehearsals. Verify the gateway restart defect and bounded error behavior tracked in #173 and #169. Check supported base images and CI/runtime alignment early; avoid major runtime, database or broker upgrades after freeze. [R7]
+
+**Proposed implementation files — these are not present merely because this page names them:**
+
+| File / artifact | Smallest useful content |
 |---|---|
-| Region | `ap-southeast-1` |
-| EC2 | One x86-64 Linux instance; begin sizing at 4 vCPU / 16 GiB for all containers, then measure |
-| Storage | Replaceable root volume; separately retained encrypted EBS data volume, initially costed at 100 GiB |
-| VPC / ingress | Two public subnets for ALB; one EC2 in a public subnet with public IPv4 for outbound access |
-| Security groups | Internet → ALB 443; optional port 80 redirect. ALB group → EC2 gateway 8443 only. No internet SSH, database, AMQP, management or direct app ports |
-| TLS | ACM certificate for a team-controlled domain; HTTPS target to NGINX. Only ALB can reach that target; ALB does not validate its certificate |
-| Administration | SSM Session Manager; no SSH key distribution |
-| Artifacts | ECR images and release manifest with stable image digests |
-| Secrets | SSM Parameter Store SecureString, or existing Secrets Manager setup if already available; use one approach |
-| Monitoring | CloudWatch logs, host memory/disk, HTTP error/latency signals and consumer/CDC/DLQ health |
+| `docker-compose.prod.yml` | Digest-based images, restart/health behavior, explicit retained mounts, only gateway host port; validate the final merged configuration |
+| `gateway/nginx.prod.conf` | HTTPS listener, routes, socket upgrades, bounded timeouts, minimal health and maintenance behavior |
+| `scripts/deploy.sh` | Release lock, checkpoint, one-time migration orchestration, replacement, verification and compatible rollback |
+| Backup/restore scripts + runbook | Coordinated checkpoint and rehearsed recovery with recorded IDs |
+| `.github/workflows/deploy.yml` | Controlled promotion using repository-scoped OIDC and SSM |
+| `infra/README.md` + bootstrap scripts | Reproducible resource configuration, identifiers, volume mount guard, IAM/configuration setup and cleanup date |
 
-**EC2 is not in a private subnet.** Its public address provides outbound connectivity; security groups block direct inbound access. This deliberately removes NAT/endpoints for D4. Container traffic stays on the host's Docker networks. All cross-host application credentials travel over TLS. [W1–W3]
+Production Compose must not accidentally inherit the development `ports` entries: an empty override list is not proof they disappeared. Inspect the rendered configuration without exposing secrets. Reuse a working small Terraform stack if one exists; learning an infrastructure framework is not a new D4 gate.
 
-Keep per-service database credentials and permissions. Add `chat_db` when Chat is integrated. Do not introduce shared-table access. The EC2 role is a host-level trust boundary; Compose does not provide per-container IAM task roles.
+### 4.7 Persistent data, checkpoints and recovery
 
-### Minimal production configuration
+![Backup and recovery diagram: quiesce the complete data volume, create an EBS snapshot, restore it in the target Availability Zone and rebuild EC2 using the matching release manifest.](https://github.com/user-attachments/assets/486a5075-ffcb-4280-abae-f1fa3f1459a6)
 
-1. Use dedicated production Compose configuration; validate rendered ports, image digests and mounts. Empty override lists are not a reliable way to remove inherited port mappings.
-2. Separate normal startup, migrations and explicit demo bootstrap. **Remove automatic account/password/role resets from startup.** `SEED_SAMPLE_ORDERS=false` alone does not remove other seeds.
-3. Inject real credentials into apps, broker definitions and CDC configs; remove default/test accounts. Restrict secret files and avoid printing them.
-4. Set production cookies, browser origin and trusted proxies. Verify login, refresh, logout and WSS through ALB.
-5. Preserve escrow-route denial. Remove unauthenticated detailed health routes from public ingress. If securing the admin health panel needs new work, hide it until secured instead of building another aggregation service.
-6. Package NGINX config and supplier images. Reload NGINX after replacing containers or implement tested dynamic resolution; issue #173 tracks stale upstream addresses.
-7. Use bounded upstream/client timeouts and useful unavailable states; issue #169 tracks long spinners during backend failure.
-8. Add graceful shutdown/reconnect for Chat and Notification. Keep one active instance each; sticky sessions do not solve cross-instance event routing.
-9. Check supported base-image versions early and align Node runtime/CI deliberately. Test broker changes against current retries/DLQs; no major runtime/database/broker upgrades after freeze.
+| State | Location / handling | Why it matters |
+|---|---|---|
+| PostgreSQL data and replication slots | Dedicated directory on encrypted EBS | Orders, balances, escrow, notifications and integrated Chat history must survive container replacement |
+| RabbitMQ data and identity | Separate EBS directory; preserve configured broker identity | Keep durable queue state with the matching database checkpoint |
+| User, Order and Credit CDC offsets | Three separate EBS directories | Resume the correct positions; retain connector configuration with the release |
+| Images and application configuration | ECR + versioned release artifact; secrets referenced separately | Rebuild the host without treating its root disk as the only copy |
+| Logs | Bounded local buffers and CloudWatch retention | Do not fill the data volume or treat logs as the business-data backup |
 
-Begin with a 120-second ALB idle timeout and approximately 30-second WebSocket heartbeat, then verify reconnect/history behavior. These are settings to test, not measured guarantees. [R2, R7, W4]
+Start sizing at **4 vCPU / 16 GiB RAM and a separate 100 GiB encrypted EBS data volume**, then measure with the integrated stack. These are budgeting assumptions. Mount by the expected volume/filesystem identity and fail startup if the mount is absent. Configure the data volume to survive instance termination; verify this setting rather than relying on the root volume's defaults.
 
-### Persistence and backup
+**Take one coherent checkpoint:** block new ingress, stop application writers/background jobs and consumers, stop all CDC publishers, then cleanly stop the broker and PostgreSQL. Flush/unmount the data filesystem as appropriate and request its snapshot. Writes can resume after the snapshot reaches the documented safe point, but the backup is not declared usable until AWS reports successful completion. Record snapshot ID, timestamp, release manifest and configuration references together. [W5]
 
-Place PostgreSQL data, RabbitMQ data and three separate CDC offset directories on retained EBS. Preserve broker identity, connector configuration and PostgreSQL replication slots. A missing mount must stop startup, not create empty state on the root disk.
+Take checkpoints **before releases and daily while the environment is active**. Use a small documented retention policy, for example seven daily checkpoints plus the last three release checkpoints, removing duplicates. Verify successful completion and retain only known usable recovery records. A snapshot existing in the console is not a restore rehearsal.
 
-The path stays **database transaction + outbox → Debezium → RabbitMQ → idempotent consumer**. Do not add a polling publisher or fourth Chat outbox connector. Outbox `PENDING` counts are not delivery-lag metrics in this repository. [R1–R2]
+**Rehearse recovery before 4 November:**
 
-Use a coordinated demo-system backup: enter maintenance, stop new writes, stop application/CDC/broker/database processes cleanly, flush/unmount as appropriate, snapshot the complete data volume, restart and smoke-test. Quiesce writes for an application-consistent EBS checkpoint. [W5]
+1. Isolate the old deployment so only one set of writers/consumers can run. Record the outage and intended recovery point.
+2. Create a volume from the selected complete snapshot in the replacement instance's AZ; EBS volumes attach to instances in the same AZ. A snapshot permits restoring a new volume in another AZ if needed. [W9]
+3. Attach/mount the restored volume and install the matching release, connector configuration and secret versions. Keep it out of the public target group while validating.
+4. Start dependencies and services in the documented order. Check balances/escrow invariants, order state, notification and Chat history, duplicate handling and CDC continuation. Account for timers processing orders that expired during the outage.
+5. Register the verified replacement target and reopen ingress. Retain the old environment isolated until the recovery result is accepted.
 
-Take a verified checkpoint before releases and daily while active. Record snapshot, configuration and image manifest together. Rehearse restoring a separate volume/host, including balances, orders, notifications, Chat history and CDC continuation. **Planning target:** restore within two hours, with at most the daily checkpoint interval of data loss. Neither is proven until tested. EBS persistence alone is not backup.
+**Targets to prove:** recovery within **two hours**, and at most **24 hours of lost changes** when a daily checkpoint has succeeded. These describe recovery time (RTO) and recovery point (RPO), respectively; they are not guarantees or a relaxation of the repository's existing NFRs. Record actual rehearsal results. Restoring a checkpoint discards changes after that point, so it is a deliberate recovery decision, not an automatic deployment rollback.
 
-Keep cloud and local demo data independent. Never restore only an old database while retaining newer queues/offsets, or run `down -v` in a cloud release script.
+Keep local and cloud demo data independent. Never restore only an old database beside newer RabbitMQ data or CDC offsets.
 
-### Delivery pipeline
+### 4.8 When something fails: restart, roll back or restore?
 
-Reuse current CI. Once required checks pass for the selected commit, build images once, publish digests to ECR and create the manifest. A manually triggered GitHub Actions job promotes that commit through SSM using a restricted OIDC role. Do not store permanent AWS access keys in GitHub. [W6]
+```mermaid
+flowchart TB
+    Alert["Alert or failed smoke test"] --> Triage{"What failed?"}
+    Triage -->|"One process; data healthy"| Restart["Inspect logs and restart affected container"]
+    Triage -->|"New release; schema compatible"| Rollback["Restore previous image/config manifest"]
+    Triage -->|"Host or data failure"| Isolate["Maintenance and isolate old writers"]
+    Isolate --> Disk{"Retained volume healthy?"}
+    Disk -->|"Yes"| Reattach["Rebuild host and reattach volume"]
+    Disk -->|"No"| Restore["Restore coherent checkpoint"]
+    Restart --> Verify["Check readiness and critical journeys"]
+    Rollback --> Verify
+    Reattach --> Verify
+    Restore --> Verify
+    Verify --> Outcome["Reopen only after checks pass"]
+```
 
-The deployment script locks the environment, records the previous manifest, checks storage, takes the checkpoint, runs migrations once, replaces changed containers, reloads NGINX and runs external HTTPS smoke tests. Failure rolls back compatible images, not database contents. Do not silently reverse migrations or discard data.
+An incompatible migration or uncertain data integrity goes to maintenance and investigation. Do not force it into the convenient image-rollback branch. If checks still fail, keep ingress in maintenance and preserve evidence.
 
-Keep migrations additive/backward-compatible. Test failed deployment and rollback before freeze. Automatic deployment on every merge is unnecessary; controlled promotion protects rehearsals.
+| Failure | User-visible behavior | First operational response |
+|---|---|---|
+| One API container fails | Bounded error/unavailable state for affected action | Inspect logs/readiness; restart only the affected component; check NGINX resolution |
+| RabbitMQ or CDC pauses | Event-driven outcomes/alerts can be delayed | Inspect broker/connectors, lag and disk; resume existing outbox path; never fake settlement success |
+| Notification/Chat socket disconnects | Live updates stop temporarily | Reconnect and fetch persisted history; confirm authorization again where required |
+| Bedrock times out | Draft assistant unavailable | Keep manual errand creation usable; log bounded metadata |
+| EC2 host fails | Whole application unavailable | Explicit maintenance response; rebuild with retained data or restore checkpoint |
+| Storage is filling | Risk to DB, broker and CDC | Inspect logs, queues and replication-slot/WAL retention; do not delete business data to clear space |
 
-Use structured request/event IDs to trace failures. Log metadata rather than credentials, access tokens, private chat text or full model prompts. Basic CloudWatch queries for request count, error rate and p95 latency are sufficient; no separate observability platform is needed.
+### 4.9 Monitoring that earns its place in the time budget
 
-Use versioned provisioning/bootstrap scripts and record resource IDs/configuration. A small Terraform stack is acceptable if already working; it is **not a new completion gate**. Do not spend the last week learning an infrastructure framework.
+CloudWatch does not automatically collect guest memory, disk usage or application logs merely because the application runs on EC2. Configure the **CloudWatch Agent** for host memory/disk metrics and bounded log collection. Choose and document one log-delivery path; verify a real application entry reaches its log group. [W13]
 
-### Cost boundary
+| Signal | What it answers | Minimum evidence |
+|---|---|---|
+| ALB target health, 5xx and latency | Can requests reach the gateway, and are they failing or slowing down? | Induced failure visible in the dashboard/alarm |
+| EC2 CPU, memory and data/root disk usage | Can the single host hold the integrated stack? | Measurements during the representative demo/load scenario |
+| Container readiness and restart count | Which dependency is unhealthy? | Named failing component and useful log entry |
+| Queue backlog, retries/DLQ and oldest relevant event | Are consumers keeping up or repeatedly failing? | Broker/consumer check in runbook; pause/resume evidence |
+| CDC status, replication-slot lag and WAL growth | Are committed events progressing without exhausting disk? | Connector and PostgreSQL checks; catch-up after interruption |
+| Snapshot completion and restore result | Is there a usable recovery point? | Recovery record plus timed rehearsal |
 
-Cost EC2, ALB, EBS/snapshots, IPv4, ECR, CloudWatch, secrets and model usage in Singapore using the [AWS Pricing Calculator](https://calculator.aws/). No free-tier eligibility or price is assumed. This plan has no RDS, Amazon MQ, NAT or permanent second environment.
+Outbox `PENDING` counts are **not** a valid delivery-lag metric for this repository's CDC path. Compare known event timestamps/consumer progress and inspect the connector and broker instead. Do not add a new exporter platform merely to automate every runbook check.
 
-Agree a ceiling by 23 October; set budget alerts, bound log/image retention and model usage, and record a manual shutdown date **after the actual demo slot**. Alerts do not cap spending. Retain evidence/backups before removing resources.
+Use structured request/event IDs so one failure can be followed across services. Log operation, duration, result and correlation ID; exclude passwords, tokens, private chat text and full model prompts. Retain logs for a bounded period such as **7–14 days**. Start with disk warnings around **80%** and a critical threshold around **90%**, then adjust using observed growth and the time needed to respond. These are proposed alert settings, not performance acceptance criteria.
+
+### 4.10 Build order, evidence and cost boundary
+
+The extra detail above describes the **same cloud work allocation** in Sections 6–7. Use dependency gates to stop an expanding infrastructure task from consuming feature, slide or rehearsal time.
+
+| Order | Smallest finished slice | Evidence / gate |
+|---|---|---|
+| 23 Oct | AWS/account/model access, domain ownership and budget checked | Resolve blockers before building more infrastructure |
+| By 25 Oct | One host, retained storage, SSM access, closed direct ports and working public HTTPS | Login/core path through actual ALB domain; initial cloud gate |
+| By 1 Nov | Integrated feature images, controlled promotion, useful errors and basic telemetry | Same release manifest identifies the tested environment |
+| By 4 Nov | Restart, failed-release rollback and isolated restore rehearsed | Record actual timings/results; freeze release candidate |
+| 5–10 Nov | Maintain the frozen environment and finish evidence/rehearsals | No platform expansion; retain tested local fallback |
+
+Before calling the cloud enhancement complete, show: **HTTPS login and a core journey; blocked direct access; persisted state after replacement; recovered notifications/Chat after reconnect; deployment and rollback by manifest; and a verified restore with telemetry.** Reuse these artifacts in Section 8 instead of inventing another test suite. The two-week cut rules in Section 10 still apply.
+
+Cost **EC2, ALB, EBS/snapshots, public IPv4, ECR, CloudWatch, protected configuration and model usage** in Singapore using the [AWS Pricing Calculator](https://calculator.aws/). No price or free-tier eligibility is assumed. This plan has no RDS, Amazon MQ, NAT gateway or permanent second environment; a temporary restore rehearsal still incurs usage.
+
+Agree the ceiling by 23 October, configure budget alerts, limit log/image/snapshot retention and model usage, and record a cleanup date **after the actual demo slot**. Alerts do not cap spending. Stopping EC2 alone does not remove the ALB, retained volumes or snapshots: inventory and remove resources deliberately after preserving submission evidence.
+
+**Editable illustrations:** [Download PNGs, SVGs and the diagram generator](https://github.com/user-attachments/files/33828572/Friend-on-Campus-AWS-Diagram-Sources.zip). The bundle includes source attribution and rendering instructions. Update these proposal diagrams to match the deployed system before the assessed demonstration.
+
 
 ## 5. Smallest complete version of each nice-to-have
 
@@ -439,3 +612,12 @@ This revision combines the supplied requirements and allocation, current reposit
 - **[W5]** [Creating EBS snapshots](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-creating-snapshot.html).
 - **[W6]** [GitHub OIDC with AWS](https://docs.github.com/actions/deployment/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services).
 - **[W7]** [Bedrock regional availability](https://docs.aws.amazon.com/bedrock/latest/userguide/models-region-compatibility.html) and [cross-region inference](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html).
+- **[R10]** [Pinned NGINX routes and listener](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/52d791e4eea28ce7d817f025ef096f8d96bda467/gateway/nginx.conf).
+- **[W8]** [ALB subnets and Availability Zones](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html).
+- **[W9]** [EBS volumes and Availability Zones](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes.html).
+- **[W10]** [Official AWS architecture icons](https://aws.amazon.com/architecture/icons/), July 2026 package; AWS symbols retained in their original design and colours.
+- **[W11]** [SSM outbound connectivity](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html).
+- **[W12]** [ALB health checks and fail-open behavior](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html).
+- **[W13]** [CloudWatch Agent metrics and logs](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Install-CloudWatch-Agent.html).
+- **[W14]** [ECR image-layer downloads](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_GetDownloadUrlForLayer.html).
+- **[W15]** [ACM association with a load balancer](https://repost.aws/knowledge-center/associate-acm-certificate-alb-nlb) and [ALB HTTPS certificates](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/https-listener-certificates.html).
