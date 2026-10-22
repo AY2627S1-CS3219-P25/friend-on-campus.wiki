@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced with main @ 7c43af1 (PR #162): documented deterministic UUIDs (20000000-0000-4000-8000-000000000001..3) for the three seeded accounts in seed.ts.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: the outbox polling publisher is gone and user.registered is published by the debezium-user connector (PR #156; components, registration, start-up and shutdown diagrams, Events, Configuration, Tests), root .env loading and the lazy JWT key getters, prisma/schema.prisma and src/generated/prisma paths, the migrate and dev runners, generate:jwt-keys printing to stdout (PR #158), the Compose DATABASE_URL password, unit-test count 113.
 Author review: <to be completed by Reallyeasy1>
@@ -33,7 +37,7 @@ Sources of truth: the code (`src/auth/auth-routes.ts`, `src/users/user-routes.ts
 
 ## How it works
 
-Diagrams drawn from the code on main @ 1bcd842.
+Diagrams drawn from the code on main @ 7c43af1.
 
 ### Components
 
@@ -300,7 +304,7 @@ flowchart TD
     S1["scrypt hash of Password123!"] --> S2["for alice@u.nus.edu, bob@u.nus.edu (STUDENT), admin@nus.edu.sg (ADMIN):<br/>SELECT id WHERE LOWER(email)"]
     S2 --> S3{"row exists?"}
     S3 -- yes --> S4["UPDATE username, role, password_hash (status untouched)"]
-    S3 -- no --> S5["INSERT the account"]
+    S3 -- no --> S5["INSERT the account with deterministic UUID 20000000-...-00000000000{1..3}"]
   end
   SEED --> CFG["config.ts: .env from the service folder, then the repo root;<br/>DATABASE_URL falls back to USER_DATABASE_URL;<br/>PORT 1 to 65535, TTLs parsed as Ns, Nm, Nh, Nd;<br/>JWT_PRIVATE_KEY and JWT_PUBLIC_KEY are getters, read when first used"]
   CFG --> WIRE["index.ts: Prisma client from src/database/client.ts (connects lazily on the first query),<br/>auth repository, user repository"]
@@ -452,7 +456,7 @@ Diagram: [[Data Model]].
 - **Last-admin guard** (#104, #111): `toggle-role`, `toggle-status` and `DELETE` run in a transaction under `pg_advisory_xact_lock(3219, 1)`. Demoting or deleting an ADMIN is refused when one or fewer users have role `ADMIN`; disabling an enabled ADMIN is refused when no other enabled ADMIN exists. All answer 409 `LAST_ADMIN_REQUIRED`.
 - **Gap #109 (open):** the demote / delete count includes disabled admins, so the only *enabled* admin can still be demoted or deleted while a disabled admin exists.
 - `toggle-role` refuses the caller's own id; `toggle-status` and `DELETE` do not compare the target with the caller (only the last-admin rules apply).
-- The seed (`src/database/seed.ts`) creates or updates `alice`, `bob` (STUDENT) and `admin` (ADMIN), all with `Password123!`, on every container boot; it writes username, role and password, not `status`.
+- The seed (`src/database/seed.ts`) creates or updates `alice`, `bob` (STUDENT) and `admin` (ADMIN) with deterministic UUIDs (`20000000-0000-4000-8000-000000000001`..`0003`, PR #162) and `Password123!` on every container boot; it writes username, role and password, not `status`.
 
 ## Tests
 

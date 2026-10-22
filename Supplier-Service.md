@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced with main @ 7c43af1 (PRs #159, #162): added GET /ready database probe and Compose healthcheck, deterministic UUIDs in seed.ts (10000000-0000-4000-8000-000000000001..21), and updated unit test count to 49.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-21
 Scope: Refreshed for main @ 3fd1921: the app.ts / config.ts / supplierService.ts split and its typed errors (components, create, update and request-handling diagrams), the SIGTERM handler in index.ts, supplier_svc database role and root .env loading, /images/ seed URLs served by the gateway, prisma/schema.prisma and src/generated/prisma paths, the migrate and dev runners, test:e2e:api.
 Author review: <to be completed by Reallyeasy1>
@@ -29,7 +33,7 @@ Sources of truth: the code above, request / response types in [`packages/common-
 
 ## How it works
 
-Diagrams drawn from the code on main @ 3fd1921.
+Diagrams drawn from the code on main @ 7c43af1.
 
 ### Components
 
@@ -225,12 +229,12 @@ flowchart TD
   BAD -- no --> FAIL
   BAD -- yes --> UP["upsert by supplierCode<br/>(imageUrl = the CSV's ImageURL, e.g. /images/ANNA.jpeg)"]
   UP --> EX{"row exists?"}
-  EX -- no --> CR["create with isActive true"]
+  EX -- no --> CR["create with deterministic UUID 10000000-...-0000000000XX and isActive true"]
   EX -- yes --> UPD["overwrite name, campusZone, exactLocation, category,<br/>description, building, floor, latitude, longitude,<br/>times and imageUrl. Keep isActive, id, createdAt"]
   CR --> NEXT{"more rows?"}
   UPD --> NEXT
   NEXT -- yes --> ROW
-  NEXT -- no --> DONE["[seed] Done. created=n updated=m"] --> START["node dist/index.js, GET /health answers UP"]
+  NEXT -- no --> DONE["[seed] Done. created=n updated=m"] --> START["node dist/index.js, GET /health answers UP and GET /ready probes SELECT 1"]
 ```
 
 `seed.ts` parses the CSV itself (quoted fields, Windows line endings) and assigns codes by row position, so row 7 of the file is always `SUP-007`; renumbering the CSV renumbers the suppliers. The `ImageURL` column holds gateway-relative paths such as `/images/ANNA.jpeg` (five files in `data/images/`, mounted read-only into the `api-gateway` container and served by its `location /images/` with a 7-day `expires`), so the apps load supplier photos through `http://localhost/images/…` rather than from an external host. `mapBuildingToCampusZone` turns the building name into one of the zones the apps filter by (`COM3`, `UTown`, `PGPR`, `Central Lib`, `FASS`, `Science`, `Engineering`, otherwise the building name itself, or `Kent Ridge` when empty). On an existing row the upsert rewrites every descriptive column but leaves `isActive` alone, so an admin's soft delete of a seeded supplier survives a restart, while an admin's edit of its name or location is undone. Rows are upserted one by one without a transaction: a bad row stops the seed with `process.exitCode = 1` after the earlier rows were already written, and because the Dockerfile chains the three commands with `&&`, the service process is not started. `npm run db:seed` on the host does the same, minus the start-up consequence.
@@ -255,7 +259,7 @@ flowchart LR
   H -- ok --> OK["200 or 201 { success true, data, message }"]
 ```
 
-`createApp` in `app.ts` builds `authMiddleware` once from `JWT_PUBLIC_KEY` (`defaultAuthMiddleware` throws `JWT_PUBLIC_KEY must be configured` without it), `JWT_ISSUER` and `JWT_AUDIENCE`, and passes it with `requireAdmin` to `createSupplierRouter` in `supplierRoutes.ts` (the unit tests inject their own middlewares through `createApp`'s options). The middleware errors use the shared shape `{ success: false, error, code }`; the handlers' own errors are `{ success: false, error }` with `duplicate` added on a 409 from the pre-check. Every handler is a try/catch that maps the three error classes of `supplierService.ts` to 400, 404 and 409 and turns any other throw into a 500 carrying the error message. The service has no `/ready` route; Compose polls `GET /health` (every 5 s, 10 retries, 10 s start period) before the gateway is allowed to start (the Order Service waits only for postgres and rabbitmq).
+`createApp` in `app.ts` builds `authMiddleware` once from `JWT_PUBLIC_KEY` (`defaultAuthMiddleware` throws `JWT_PUBLIC_KEY must be configured` without it), `JWT_ISSUER` and `JWT_AUDIENCE`, and passes it with `requireAdmin` to `createSupplierRouter` in `supplierRoutes.ts` (the unit tests inject their own middlewares through `createApp`'s options). The middleware errors use the shared shape `{ success: false, error, code }`; the handlers' own errors are `{ success: false, error }` with `duplicate` added on a 409 from the pre-check. Every handler is a try/catch that maps the three error classes of `supplierService.ts` to 400, 404 and 409 and turns any other throw into a 500 carrying the error message. Compose polls `GET /ready` (every 5 s, 10 retries, 10 s start period, running `SELECT 1` via Prisma) before the gateway is allowed to start (PR #159; the Order Service waits only for postgres and rabbitmq).
 
 ## Run
 
@@ -336,9 +340,9 @@ A unique index backs the rule, so a duplicate that slips past the pre-check (two
 
 Denials: no token → 401 `MISSING_TOKEN`; bad signature, issuer or audience → 401 `INVALID_TOKEN`; expired → 401 `TOKEN_EXPIRED`; `STUDENT` → 403 `ADMIN_REQUIRED`. Other errors have no `code` field: `{ success: false, error: "<message>" }`; a 500 returns the underlying error message.
 
-### Service endpoint
+### Service endpoints
 
-`GET /health` → `{ service: "supplier-service", status: "UP", port, timestamp }` (the Compose healthcheck). There is no `/ready`.
+`GET /health` → `{ service: "supplier-service", status: "UP", port, timestamp }`, and `GET /ready` → `200 { service: "supplier-service", status: "READY", port, timestamp }` when `SELECT 1` succeeds or `503 { service: "supplier-service", status: "NOT_READY", port, timestamp, error: "Database connectivity check failed" }` (the Compose healthcheck, PR #159).
 
 ## Data
 
@@ -358,7 +362,7 @@ Indexes: primary key; unique on `supplier_code`; unique expression index `suppli
 
 ## Seed
 
-`src/database/seed.ts` upserts the 21 rows of `data/csv/supplier-seed-data.csv` by `supplierCode` on every container boot (`created=21` on a fresh volume, then `created=0 updated=21`). It puts the seeded rows' fields back to the CSV values; rows created through the API are not touched. Every CSV row has a building and floor and no two rows collide on the uniqueness rule.
+`src/database/seed.ts` upserts the 21 rows of `data/csv/supplier-seed-data.csv` by `supplierCode` on every container boot (`created=21` on a fresh volume, then `created=0 updated=21`). New rows receive deterministic UUIDs (`10000000-0000-4000-8000-000000000001`..`000000000021`, `supplierSeedId`) so `SUP-001` and `SUP-002` match the sample orders in `order-service` (PR #162). It puts the seeded rows' fields back to the CSV values; rows created through the API are not touched. Every CSV row has a building and floor and no two rows collide on the uniqueness rule.
 
 ## Behaviour worth knowing
 
@@ -371,7 +375,7 @@ Indexes: primary key; unique on `supplier_code`; unique expression index `suppli
 
 | Suite | Command | Covers |
 |---|---|---|
-| Unit, 48 tests (2026-10-21) | `npm run test:unit --workspace=@campus-errand/supplier-service` | `test/supplierRepository.test.ts`, `test/supplierRoutes.test.ts`; Prisma client and repository replaced with `mock.module` |
+| Unit, 49 tests (2026-10-22) | `npm run test:unit --workspace=@campus-errand/supplier-service` | `test/supplierRepository.test.ts`, `test/supplierRoutes.test.ts`; Prisma client and repository replaced with `mock.module` |
 | D2 E2E | `npm run test:e2e:api` (`scripts/test-d2-e2e.ts`; the `test:d2` alias was removed) | Scenarios 5 (queries and pagination) and 6 (cross-service RBAC and CRUD) |
 | API UAT | `node scripts/uat/uat-d2-api.mjs` | H3, S1–S11, W1–W12 |
 | Postman | `tests/postman/` | folders 4–5 |

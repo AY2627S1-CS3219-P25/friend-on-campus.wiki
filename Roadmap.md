@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced Roadmap and Status to main @ 7c43af1 (added PRs #159, #162, #164, #165, #167 to the merged PRs table and updated fixed items summary).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-21
 Scope: Brought up to main @ 1bcd842 (2026-10-21): milestones table, the pull requests merged since 2026-10-17 and the three open ones, the D3 progress-check and Sprint 4 issue groups, known gaps re-checked against the open issues. Facts only; no prioritisation.
 Author review: <to be completed by Reallyeasy1>
@@ -21,14 +25,14 @@ Author review: <to be completed by Reallyeasy1>
 |---|---|---|
 | D1 | System design, product backlog, wireframes, contracts | Done |
 | D2 (Week 7) | User Service and Supplier Service: PostgreSQL via Prisma, registration and login, Ed25519 tokens and RBAC middleware, cross-service authorisation, admin portal CRUD, student app directory, end-to-end suite | Demonstrated; [[Milestone D2]] |
-| D3 (Week 10) | Integrated order and credit lifecycle over RabbitMQ: Order Service state machine with the Approach B2 reservation saga (`202 PENDING`), transactional outboxes tailed by Debezium CDC for user, order and credit (#127, #144, #156), Credit Service escrow and ledger (#91), Notification Service consumer, store and WebSocket push (#111), student app with the full lifecycle in its Tasks tab (#126, #157), admin order management (#116), CI with isolated test orchestration (#115) | Built on `main` @ 1bcd842; every acceptance driver passed on it on 2026-10-21 ([[Testing and Evidence]]); demo prepared in [[Milestone D3]]. Appointment to be confirmed (issue #63) |
+| D3 (Week 10) | Integrated order and credit lifecycle over RabbitMQ: Order Service state machine with the Approach B2 reservation saga (`202 PENDING`), transactional outboxes tailed by Debezium CDC for user, order and credit (#127, #144, #156), Credit Service escrow and ledger (#91), Notification Service consumer, store and WebSocket push (#111), student app with the full lifecycle in its Tasks tab (#126, #157, #165), admin order management and live health monitoring (#116, #159), CI with isolated test orchestration (#115) | Built on `main` @ 7c43af1; every acceptance driver passed on it on 2026-10-21 ([[Testing and Evidence]]); demo prepared in [[Milestone D3]]. Appointment to be confirmed (issue #63) |
 | D4 | Final delivery: performance NFRs, final regression and benchmarks (#66), cloud rollout (#65), N2H features (#53, #56, #57) | Upcoming |
 
 Sprint 3 ends 2026-10-23. The D3 mentor appointment in Week 10 was not confirmed at the time of writing.
 
 ## Pull requests
 
-Open on 2026-10-21 (main @ 1bcd842):
+Open on 2026-10-22 (main @ 7c43af1):
 
 | PR | Branch | What it does | State |
 |---|---|---|---|
@@ -40,6 +44,11 @@ Merged since the previous refresh of this page (2026-10-17), newest first:
 
 | PR | Merged | Title |
 |---|---|---|
+| #167 | 2026-10-22 | Handle non-JSON 5xx responses gracefully in student app `auth` and `users` API clients |
+| #165 | 2026-10-22 | Courier unassign (`POST /api/orders/:id/unassign`), contact note on accept, preserved `courierId` on requester cancel, sample order escrow seed alignment |
+| #164 | 2026-10-22 | Simplify `CLAUDE.md` and add `AGENTS.md` symlink pointer |
+| #162 | 2026-10-21 | Align seeded user and supplier UUIDs with sample orders and add root `db:deploy` script |
+| #159 | 2026-10-21 | Live health & readiness checks in Admin Portal, `supplier-service` `GET /ready`, remove static Audit tab |
 | #158 | 2026-10-21 | `generate-jwt-keys.mjs` prints the key pair to stdout |
 | #157 | 2026-10-21 | Complete student order lifecycle UI, acceptance-duration input, admin Dispute Cancel, browser checks UO1–UO6 (issue #132) |
 | #156 | 2026-10-21 | Outbox publishing standardised on Debezium CDC for user, order and credit; polling publishers removed |
@@ -80,14 +89,14 @@ Acceptance criteria live in the GitHub issues, with IDs from D1 (`[F3.2]`) and t
 | Local test run | #146 (PR #147) |
 | D4 | #66 |
 
-## Known gaps on `main` (2026-10-21)
+## Known gaps on `main` (2026-10-22)
 
 - The last-admin guard on demote and delete counts roles, not enabled admins (#109).
 - A password change does not revoke other sessions, and refresh-token reuse is not detected (#79).
 - Dead-lettered messages are not detected, alerted on or replayed (#134).
 - Development passwords are committed in `docker-compose.yml` and the RabbitMQ `definitions.json` (#135); every service, PostgreSQL and RabbitMQ publish a host port beside the gateway (#136).
-- Admin unassign of a courier writes no outbox event, so the requester is not notified.
+- Courier unassign and admin unassign of a courier write no outbox event, so the requester is not notified.
 - Performance NFRs are not measured (#36, #41, #43–#45, #50, #74).
 - `npm test` can fail on slow hosts on the RabbitMQ probe and the D2 end-to-end readiness timeouts (#146; PR #147 open).
 
-Fixed since 2026-10-17: the unauthenticated escrow reserve route (#42, PR #124); Debezium Server crash-looping on start so that no order event was published (PR #155); the student app's missing pickup, deliver, complete and cancel actions (issue #132, PR #157); user and credit outboxes moved from polling publishers to Debezium CDC (PR #156); the `docs/` folder, which had drifted from the code, consolidated into README.md and this wiki (PR #154).
+Fixed since 2026-10-17: the unauthenticated escrow reserve route (#42, PR #124); Debezium Server crash-looping on start so that no order event was published (PR #155); the student app's missing pickup, deliver, complete and cancel actions (issue #132, PR #157); user and credit outboxes moved from polling publishers to Debezium CDC (PR #156); the `docs/` folder, which had drifted from the code, consolidated into README.md and this wiki (PR #154); live health & readiness monitoring in the admin portal and `supplier-service` `/ready` probe (PR #159); deterministic seed UUIDs, sample order escrow alignment, and courier unassign (PRs #162, #165); friendly 5xx error handling in student app auth/profile flows (PR #167).

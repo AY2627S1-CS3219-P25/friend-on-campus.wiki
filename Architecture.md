@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced with main @ 7c43af1 (PRs #159, #162, #164, #165, #167): supplier-service /ready healthcheck, gateway /api/health/<service>/(health|ready) proxy routes, courier unassign (POST /api/orders/:id/unassign), and preserving courier_id on requester cancel so cancelled errands remain in the courier's activity history.
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: all three outboxes are tailed by Debezium (debezium-user, debezium-order, debezium-credit; no polling relays), the User Service has no broker connection, the order-service dead-letter exchange and the 5 s x 5 retry values, the reservation event payloads, the /images/ route, Compose start order and failure cases redrawn from docker-compose.yml, docker/debezium/*.properties and the service sources; docs/ links replaced by README and code links. No design or rationale content.
 Author review: <to be completed by Reallyeasy1>
@@ -27,7 +31,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # Architecture, as built
 
-State on main @ 1bcd842 (2026-10-21). Database-per-service microservices in an npm-workspaces monorepo: five Node + Express + TypeScript services, each with Prisma on its own PostgreSQL 16 database and its own least-privilege database role; two React + Vite + Tailwind apps; nginx as the single ingress; RabbitMQ 3.13 (quorum queues) for domain events; three Debezium Server 2.7 containers that tail the User, Order and Credit outbox tables through PostgreSQL logical replication and publish them to the broker. Three shared packages: `@campus-errand/auth` (token verification), `@campus-errand/common-dtos` (contracts), `@campus-errand/messaging` (quorum-queue consumer and confirm-mode publisher on `rabbitmq-client`). Every service is real; none is a mock.
+State on main @ 7c43af1 (2026-10-22). Database-per-service microservices in an npm-workspaces monorepo: five Node + Express + TypeScript services, each with Prisma on its own PostgreSQL 16 database and its own least-privilege database role; two React + Vite + Tailwind apps; nginx as the single ingress; RabbitMQ 3.13 (quorum queues) for domain events; three Debezium Server 2.7 containers that tail the User, Order and Credit outbox tables through PostgreSQL logical replication and publish them to the broker. Three shared packages: `@campus-errand/auth` (token verification), `@campus-errand/common-dtos` (contracts), `@campus-errand/messaging` (quorum-queue consumer and confirm-mode publisher on `rabbitmq-client`). Every service is real; none is a mock.
 
 ```mermaid
 flowchart LR
@@ -100,7 +104,7 @@ flowchart TD
   PG["postgres 16, wal_level=logical<br/>healthcheck pg_isready every 5 s, 5 retries<br/>init: 01-init-databases.sql creates five roles and five databases"]
   MQ["rabbitmq 3.13<br/>healthcheck check_port_connectivity as the rabbitmq user,<br/>every 10 s, 5 retries, 60 s start period<br/>definitions.json: vhost, users, two exchanges, two quorum queues"]
   US["user-service :8001<br/>migrate deploy, seed, exec node<br/>healthcheck GET /ready"]
-  SS["supplier-service :8002<br/>migrate deploy, seed (CSV), exec node<br/>healthcheck GET /health"]
+  SS["supplier-service :8002<br/>migrate deploy, seed (CSV), exec node<br/>healthcheck GET /ready"]
   OS["order-service :8003<br/>migrate deploy, seed (failure logged), exec node<br/>healthcheck GET /health, restart unless-stopped"]
   CS["credit-service :8004<br/>migrate deploy, seed via user-service login (failure logged), exec node<br/>healthcheck GET /health, restart unless-stopped"]
   NS["notification-service :8005<br/>migrate deploy, exec node (no seed)<br/>healthcheck GET /ready, restart unless-stopped"]
@@ -139,7 +143,7 @@ flowchart TD
 
 Every `depends_on` in `docker-compose.yml` uses `condition: service_healthy`, so a container starts only after its dependencies answer their probe, and the gateway last of all. The two apps depend on nothing. `user-service` and `supplier-service` wait only for `postgres`; `order-service`, `credit-service` and `notification-service` also wait for `rabbitmq`. The Credit Service waits for a healthy User Service because its seed logs in as the seeded accounts to read their ids (`USER_SERVICE_URL`). Each Debezium container waits for `postgres`, `rabbitmq` and the healthy service that owns its outbox table (whose `migrate deploy` has created the table by then); the gateway does not wait for any Debezium container.
 
-All backend `CMD`s have the shape `/app/node_modules/.bin/prisma migrate deploy --schema prisma/schema.prisma && [seed] && exec node dist/index.js`, run as the image's `node` user with `init: true` so SIGTERM reaches the process; order and credit wrap the seed in `( ... || echo ... )` so a seed failure does not stop the container, user and supplier do not (their seeds must succeed), notification has no seed. The order seed inserts four sample `OPEN` orders only when `SEED_SAMPLE_ORDERS=true` (the Compose default). order, credit and notification, the three that exit on a broker failure, carry `restart: unless-stopped`, as do the three Debezium containers. All service healthchecks run every 5 s with 10 retries after a 10 s start period; user and notification probe `/ready` (database and, for notification, the bound consumer), the other three probe `/health` (process up). order and credit also expose `/ready` (database answers and consumer bound) but Compose probes their `/health`.
+All backend `CMD`s have the shape `/app/node_modules/.bin/prisma migrate deploy --schema prisma/schema.prisma && [seed] && exec node dist/index.js`, run as the image's `node` user with `init: true` so SIGTERM reaches the process; order and credit wrap the seed in `( ... || echo ... )` so a seed failure does not stop the container, user and supplier do not (their seeds must succeed), notification has no seed. The order seed inserts four sample `OPEN` orders only when `SEED_SAMPLE_ORDERS=true` (the Compose default). order, credit and notification, the three that exit on a broker failure, carry `restart: unless-stopped`, as do the three Debezium containers. All service healthchecks run every 5 s with 10 retries after a 10 s start period; user, supplier and notification probe `/ready` (database and, for notification, the bound consumer), while order and credit probe `/health` (process up). order and credit also expose `/ready` (database answers and consumer bound) but Compose probes their `/health`.
 
 ## Gateway routes (`gateway/nginx.conf`)
 
@@ -152,6 +156,7 @@ All backend `CMD`s have the shape `/app/node_modules/.bin/prisma migrate deploy 
 | `/api/credits/escrow` (and anything under it) | 403 from nginx; the escrow operations have no HTTP route any more |
 | `/api/credits`, `/api/credits/` | credit-service |
 | `/api/notifications`, `/api/notifications/` | notification-service |
+| `/api/health/<service>/health`, `/api/health/<service>/ready` | proxies to `/health` and `/ready` of `user`, `supplier`, `order`, `credit` or `notification` (PR #159) |
 | `/ws/` | notification-service root path; WebSocket upgrade; 86400 s read and send timeout |
 | `/admin` | 301 to `/admin/` |
 | `/admin/` | admin-portal |
@@ -197,7 +202,7 @@ sequenceDiagram
   B->>NS: AUTH frame, then the session in the Notification Service page
 ```
 
-`gateway/nginx.conf` only routes. Each API location (`/api/auth/`, `/api/users/` and `= /api/users`, `/api/suppliers/` and `/api/suppliers`, `/api/orders/` and `/api/orders`, `/api/credits/` and `= /api/credits`, `/api/notifications/` and `= /api/notifications`) proxies to one upstream of one container and sets `Host`, `X-Real-IP` and `X-Forwarded-For`; there is no token check, rate limit or TLS in the file. `location /api/credits/escrow` returns 403 before the credit proxy is reached. Any other `/api` path hits `location = /api` or `location /api/` and gets a 404 from nginx itself, so an unknown API path never reaches a frontend container. `/admin` redirects (301) to `/admin/`, which proxies to the admin portal; `/images/` is an `alias` to the mounted `data/images/` folder; everything else (`location /`) goes to the student app; both frontend locations also pass `Upgrade` headers for Vite's dev client. Authentication happens inside each service through `authMiddleware` from `packages/auth` (see [[Authentication and Roles]]).
+`gateway/nginx.conf` only routes. Each API location (`/api/auth/`, `/api/users/` and `= /api/users`, `/api/suppliers/` and `/api/suppliers`, `/api/orders/` and `/api/orders`, `/api/credits/` and `= /api/credits`, `/api/notifications/` and `= /api/notifications`, and `/api/health/<service>/health` and `/api/health/<service>/ready`) proxies to one upstream of one container and sets `Host`, `X-Real-IP` and `X-Forwarded-For`; there is no token check, rate limit or TLS in the file. `location /api/credits/escrow` returns 403 before the credit proxy is reached. Any other `/api` path hits `location = /api` or `location /api/` and gets a 404 from nginx itself, so an unknown API path never reaches a frontend container. `/admin` redirects (301) to `/admin/`, which proxies to the admin portal; `/images/` is an `alias` to the mounted `data/images/` folder; everything else (`location /`) goes to the student app; both frontend locations also pass `Upgrade` headers for Vite's dev client. Authentication happens inside each service through `authMiddleware` from `packages/auth` (see [[Authentication and Roles]]).
 
 ## Synchronous calls between services
 
@@ -282,17 +287,17 @@ sequenceDiagram
   participant CS as credit-service
   participant NS as notification-service
   Req->>OS: POST /api/orders/:id/cancel (order ACCEPTED by bob)
-  OS->>OS: one transaction: requester matches, status OPEN or ACCEPTED,<br/>UPDATE status = CANCELLED, courier_id = null, version + 1<br/>WHERE id, status, version, requester_id, then INSERT outbox order.cancelled
-  OS-->>Req: 200 CANCELLED (courierId null)
+  OS->>OS: one transaction: requester matches, status OPEN or ACCEPTED,<br/>UPDATE status = CANCELLED, version + 1 (courier_id kept)<br/>WHERE id, status, version, requester_id, then INSERT outbox order.cancelled
+  OS-->>Req: 200 CANCELLED (courierId kept)
   DZ-)MQ: order.cancelled {orderId, orderCode, requesterId, rewardCredits 10}
   MQ-)CS: credit-service.events
   CS->>CS: escrow row RESERVED to REFUNDED, alice escrow 10 to 0, available 90 to 100, ledger ESCROW_REFUND
   MQ-)NS: notification-service.events
   NS->>NS: toNotification returns null for order.cancelled, ack, no row, no push
-  note over Cour: nothing is pushed to bob, the errand is gone from his next activity fetch
+  note over Cour: nothing is pushed to bob, the cancelled errand moves to his activity history
 ```
 
-`handleCancelOrder` in `order.service.ts` builds the event before the write, and `cancelOrder` in `order.repository.ts` refuses `PENDING` (409, reservation still pending), `IN_TRANSIT`, `DELIVERED` and `COMPLETED` (409 "already been picked up or completed") and the terminal `CANCELLED` / `EXPIRED` / `REJECTED` states (409), and checks `requesterId` (403). The conditional update also clears `courier_id`, so an `ACCEPTED` errand cancelled by its requester does not go back to the pool: it becomes `CANCELLED`, not `OPEN`. The same `order.cancelled` payload is produced by `POST /:id/admin/cancel`, which may also cancel `IN_TRANSIT` and `DELIVERED` orders but, like the requester, not a `PENDING` one. An order cancelled by an admin while a courier held it stays in that courier's activity `history` (`getUserActivity`, since #157).
+`handleCancelOrder` in `order.service.ts` builds the event before the write, and `cancelOrder` in `order.repository.ts` refuses `PENDING` (409, reservation still pending), `IN_TRANSIT`, `DELIVERED` and `COMPLETED` (409 "already been picked up or completed") and the terminal `CANCELLED` / `EXPIRED` / `REJECTED` states (409), and checks `requesterId` (403). The conditional update preserves `courier_id` (along with `accepted_at` and `courier_contact_note`), so an `ACCEPTED` errand cancelled by its requester becomes `CANCELLED` (not `OPEN`) and remains visible in that courier's activity `history` (PR #165). The same `order.cancelled` payload is produced by `POST /:id/admin/cancel`, which may also cancel `IN_TRANSIT` and `DELIVERED` orders but, like the requester, not a `PENDING` one. Any order cancelled by its requester or an admin while a courier held it stays in that courier's activity `history` (`getUserActivity`, #157, #165).
 
 The courier learns nothing from the system: the Notification Service maps `order.cancelled` to no notification (`notifications/events.ts`), and the Credit Service never touches the courier's wallet on a refund (`credits/service.ts`, `refund`).
 
@@ -339,7 +344,7 @@ Broker: vhost `campus`; durable topic exchange `campus.events`; routing key = `e
 | `order.cancelled` | order-service | `orderId, orderCode?, requesterId, rewardCredits` | not bound | Refund the escrow | Acknowledged, no notification |
 | `order.expired` | order-service (sweeper, late reservation) | as cancelled | not bound | Refund the escrow | Acknowledged, no notification |
 
-Admin unassign (`POST /api/orders/:id/admin/unassign`) publishes no event.
+Courier unassign (`POST /api/orders/:id/unassign`) and admin unassign (`POST /api/orders/:id/admin/unassign`) publish no event.
 
 ### Broker topology
 
@@ -406,7 +411,7 @@ sequenceDiagram
 | | user-service (`debezium-user`) | order-service (`debezium-order`) | credit-service (`debezium-credit`) |
 |---|---|---|---|
 | Table | `outbox_events` in `user_db` | `outbox_events` in `order_db` | `credit_outbox_events` in `credit_db` |
-| Written with | the new user row, same transaction (`auth-repository.ts`, `createUser`) | every order state change except admin unassign, same transaction | the reservation result, in the same `Serializable` transaction as the hold and the processed-event marker |
+| Written with | the new user row, same transaction (`auth-repository.ts`, `createUser`) | every order state change except courier/admin unassign, same transaction | the reservation result, in the same `Serializable` transaction as the hold and the processed-event marker |
 | Properties file | `docker/debezium/user.properties` | `docker/debezium/application.properties` | `docker/debezium/credit.properties` |
 | Replication slot / publication | `debezium_user` / `dbz_user_publication`, topic prefix `campus_user` | Debezium defaults (`debezium` / `dbz_publication`), topic prefix `campus` | `debezium_credit` / `dbz_credit_publication`, topic prefix `campus_credit` |
 | EventRouter key field | `id` (the table has no aggregate column) | `aggregate_id` | `aggregate_id` (= `orderId`) |
@@ -420,7 +425,7 @@ Rows are never updated after the insert: the `status` column stays `PENDING` in 
 
 ## Failure cases
 
-What the system does when a dependency is unavailable, drawn from the code on main @ 1bcd842.
+What the system does when a dependency is unavailable, drawn from the code on main @ 7c43af1.
 
 ### When the broker is down
 

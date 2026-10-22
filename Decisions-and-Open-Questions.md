@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced Decisions and Open Questions to main @ 7c43af1 (added PRs #159, #162, #164, #165, #167 to the merged PR decisions table; updated courier unassign note and removed resolved seed UUID mismatch row).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: statuses re-checked against the code and the GitHub issues (#42 closed by #124, #132 by #157, #133 by #153), the 2026-10-21 PR decisions listed with their authors (CDC for all outboxes #156, docs/ consolidated #154, Debezium placeholder escape #155, key script #158), open items and milestone dates from GitHub, docs-vs-code differences observed on main listed as facts. No rationale or recommendation added.
 Author review: <to be completed by Reallyeasy1>
@@ -45,19 +49,24 @@ Design decisions and their reasons are written by the team, never by an AI tool 
 
 The reasoning sections of the four records were never written. Two statements differ from the code on `main` and are for the team to reconcile:
 
-| Record | Statement | Code on main @ 1bcd842 |
+| Record | Statement | Code on main @ 7c43af1 |
 |---|---|---|
 | 0002 | session authentication at the API gateway | nginx only routes (and returns 403 for `/api/credits/escrow`); each service verifies the token itself with `@campus-errand/auth`. PR #97 (gateway subrequest model) was closed without merging. |
 | 0003 | a "user" role with courier and requester | one `STUDENT` role is both requester and courier; `ADMIN` can list users and force-cancel, force-complete and unassign errands |
 
 The same records and the D2 answers are on [[D2 Design Decisions]].
 
-## Decisions merged on 2026-10-21 (from the pull requests)
+## Decisions merged on 2026-10-21 – 2026-10-22 (from the pull requests)
 
 Each row states what the PR author merged; the description in the PR is the author's.
 
 | PR | Author | What was decided, as merged |
 |---|---|---|
+| #167 | yanhwee | Student app `auth` and `users` API clients handle non-JSON 5xx responses (e.g. nginx 502) without crashing and return a friendly "temporarily unavailable" error. |
+| #165 | yanhwee | Courier unassign (`POST /api/orders/:id/unassign`) returns `ACCEPTED` orders to `OPEN`; student app adds inline confirmation and optional `courierContactNote` on accept plus "Drop Errand" on accepted tasks; requester cancel preserves `courierId` so cancelled errands remain in the courier's activity history; `credit-service` seed reserves escrow for the four sample orders when `SEED_SAMPLE_ORDERS=true` (leaving `alice` with 73/27 and `bob` with 62/38). |
+| #164 | yanhwee | `CLAUDE.md` simplified and added a `SYMLINK:CLAUDE.md` `AGENTS.md` pointer. |
+| #162 | yanhwee | Seeded users (`alice`, `bob`, `admin`) and suppliers (`SUP-001`..`SUP-021`) use deterministic UUIDs matching `order-service`'s sample orders (`ORD-98214`, `ORD-54312`, `ORD-76128`, `ORD-86429`); root `npm run db:deploy` script added. |
+| #159 | yanhwee | Admin portal Health page probes live `/health` and `/ready` endpoints of all five services via `/api/health/<service>/(health\|ready)` on the gateway (and Vite proxy); `supplier-service` exposes `GET /ready` (`SELECT 1`); static Audit tab removed. |
 | #154 | yanhwee | `docs/` removed; `README.md` and this Wiki are the documentation; `CLAUDE.md` sections 4, 5, 7 and 8 slimmed to agent rules and pointers; `.claude/agents/*.md` pointers updated. |
 | #155 | yanhwee | `docker/debezium/application.properties` (Order connector) writes the Outbox Event Router topic as `\\${routedByValue}` so the literal `${routedByValue}` reaches Debezium instead of being resolved to `null` by SmallRye Config. Related to #63 and #130. |
 | #156 | huangjiaxi1111 | Every outbox is published by Debezium: `debezium-user` and `debezium-credit` connectors added (`docker/debezium/user.properties`, `credit.properties`, replication slots `debezium_user` / `debezium_credit`, own offset volumes, initial snapshot of `PENDING` rows only), the Order connector renamed `debezium-order`; the User Service's polling publisher, its `@campus-errand/messaging` dependency and its `RABBITMQ_URL` / `EVENTS_EXCHANGE` settings removed; the user and credit connectors route with `route.topic.regex=(.*)` / `replacement=$1`; the connectors do not update `status` on the outbox rows; `scripts/uat/uat-cdc.mjs` added to `npm run test:acceptance`; CI starts a Credit connector for the order-service messaging tests. |
@@ -66,9 +75,9 @@ Each row states what the PR author merged; the description in the PR is the auth
 
 ## Conflicts list (`docs/requirements/conflicts.md`, last version 07efa01)
 
-[Last version of the file](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/07efa01/docs/requirements/conflicts.md). Rows are observations; the Resolution column was the team's. Status below is what the code on `main` shows on 2026-10-21.
+[Last version of the file](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/07efa01/docs/requirements/conflicts.md). Rows are observations; the Resolution column was the team's. Status below is what the code on `main` shows on 2026-10-22.
 
-| Row | Disagreement | Status on main @ 1bcd842 |
+| Row | Disagreement | Status on main @ 7c43af1 |
 |---|---|---|
 | 3 | `ACCEPTED → EXPIRED` allowed by Order N3.2 vs F3.5.3; `DISPUTED` undefined; no `DELIVERED` state | `DELIVERED` added (#112). The sweeper expires only `OPEN` errands. `DISPUTED` is in `OrderStatus` with no transition into it. No team resolution recorded. |
 | 7 | D2 / D3 appointment dates not confirmed | D2 demonstrated. D3 date still to be confirmed (#63; Sprint 3 ends 2026-10-23). |
@@ -83,11 +92,11 @@ Each row states what the PR author merged; the description in the PR is the auth
 | 20, 21 | stale test assertions and API reference | **Resolved** by #93 and #92 |
 | — | Order, Credit and Notification Services were mocks | **Resolved:** #91 (credit), #111 (notification), #112 (order), #116 (admin order management) |
 | — | Escrow reserve was a synchronous, unauthenticated HTTP call from Order to Credit (#42) | **Resolved:** #123 and #127 replaced it with the `order.reservation.requested` / `credit.reservation.*` saga (Approach B2); #124 removed `/api/credits/escrow/*` from the service and returns 403 at the gateway; #153 added the `requesterId` / `courierId` filters |
-| — | Student app Post, Feed and Tasks were local previews with no `/api/orders` calls | **Resolved:** #126 wired create (`202 PENDING`, polled to `OPEN` / `REJECTED`) and accept; #157 added pickup, deliver, complete and cancel (#132 closed 2026-10-21) |
+| — | Student app Post, Feed and Tasks were local previews with no `/api/orders` calls | **Resolved:** #126 wired create (`202 PENDING`, polled to `OPEN` / `REJECTED`) and accept; #157 and #165 added pickup, deliver, courier unassign, complete and cancel (#132 closed 2026-10-21) |
 
 Rows 1, 2, 4, 5, 6 (D1 internal inconsistencies), 15 and 17 (already resolved in the file) are not repeated here.
 
-## Open items on 2026-10-21
+## Open items on 2026-10-22
 
 | Item | Where | Status |
 |---|---|---|
@@ -95,7 +104,7 @@ Rows 1, 2, 4, 5, 6 (D1 internal inconsistencies), 15 and 17 (already resolved in
 | Supplier directory: case-insensitive text sort is done in memory after the query; how to sort (in-memory vs database collation) is for the team | #110 | open |
 | Password change does not revoke the user's other sessions; no refresh-token reuse detection | #79 | open |
 | Credit Service endpoints not all authenticated | #42 | **closed** by #124 (2026-10-20): the synchronous endpoint is gone (403 at the gateway, 404 on the service); reservation runs over RabbitMQ (`order.reservation.requested` → `credit.reservation.succeeded` / `credit.reservation.failed`) |
-| Admin unassign (`ACCEPTED → OPEN`) writes no outbox event, so neither the courier nor the requester is notified (`adminUnassignOrder` in `order.repository.ts` takes no event, unlike the admin cancel) | [[Order Service]] | as built; no issue linked |
+| Courier unassign (`POST /api/orders/:id/unassign`) and admin unassign (`ACCEPTED → OPEN`) write no outbox event, so neither the courier nor the requester is notified (`unassignOrder` and `adminUnassignOrder` in `order.repository.ts` take no event, unlike cancel) | [[Order Service]] | as built; no issue linked |
 | D3 progress-check gaps (milestone "D3 progress check"): database rationale write-up #129; demo script re-verification #130; working Order/Credit calls #131; dead-letter detection and replay #134; development passwords committed in `docker-compose.yml` and `definitions.json` #135; every service, Postgres and RabbitMQ publish a host port #136; N2H write-ups #137, #138; Notification Service tests #139 (PR #140 open) | #129–#139 | open, except #132 (student order actions) closed by #157 and #133 (requester / courier order query) closed by #153 |
 | Local `npm test` fails on slow hosts (RabbitMQ probe, D2 E2E readiness); no coverage command | #146 (PR #147 open) | open, Sprint 4 |
 | Performance and other NFRs: no measured numbers yet | #41, #74, #50 (milestone Sprint 2, due 2026-10-11, still open); supplier #28–#31, #33; user #24–#26; credit #43–#46; #36; consolidated #49, #51 | open |
@@ -104,7 +113,7 @@ Rows 1, 2, 4, 5, 6 (D1 internal inconsistencies), 15 and 17 (already resolved in
 | Concurrency test suite | #64 | open, Sprint 4 |
 | D3 appointment date | #63 | to be confirmed (milestone has no due date; Sprint 3 ends 2026-10-23) |
 
-## Documents and code on main @ 1bcd842 that differ
+## Documents and code on main @ 7c43af1 that differ
 
 Listed for the team to reconcile; no side is taken here.
 
@@ -112,9 +121,7 @@ Listed for the team to reconcile; no side is taken here.
 |---|---|
 | `README.md`, "Direct category environment variables" | Lists `USER_TEST_DATABASE_URL` for the user-service integration suite; `test/admin-guard.integration.test.ts`, `.github/workflows/ci.yml` and `scripts/ci/run-all-tests.mjs` use `ADMIN_GUARD_TEST_DATABASE_URL`. |
 | `README.md`, "System Documentation & Project Wiki" | Describes the Architecture page as covering "Debezium CDC & polling outbox relays"; after #156 no service runs a polling relay. |
-| `CLAUDE.md` §6 | Names `milestone-d2` as a branch; `origin` has no such branch or tag. |
 | `scripts/uat/uat-notifications.mjs` header | Still says "Order Service does not publish yet (#72)"; the Order Service has published `order.*` events since #112. The driver still publishes the events itself. |
-| `services/order-service/src/database/seed.ts` | Seeded orders use fixed `requesterId` / `supplierId` UUIDs that match no seeded user or supplier, while `createOrder` in `order.service.ts` checks the supplier against the Supplier Service; the seed bypasses that path. |
 | `docker/debezium/user.properties` comment | Says "Stop the old polling publisher before starting this connector"; the publisher no longer exists after #156. |
 
 ## Questions the D2 check asked

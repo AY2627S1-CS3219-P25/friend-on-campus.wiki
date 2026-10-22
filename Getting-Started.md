@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced Getting Started guide to main @ 7c43af1 (PR #162 deterministic seed UUIDs for users and suppliers and root db:deploy script; PR #165 sample order escrow holds in credit-service seed).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: generate-jwt-keys prints to stdout (no --print), the three Debezium containers in the stack and in host-based dev, no debezium_cdc role, the seeded sample orders table, scripts/dev.mjs targets, test:acceptance now ends with uat-cdc.mjs, test-results/ outputs, the pitfalls table; docs/ links replaced by README links.
 Author review: <to be completed by Reallyeasy1>
@@ -63,24 +67,24 @@ Thirteen containers. On every boot each backend container runs `prisma migrate d
 
 All with password `Password123!`. Log in with the email.
 
-| Username | Email | Role | Credits |
-|---|---|---|---|
-| alice | alice@u.nus.edu | STUDENT | 100 |
-| bob | bob@u.nus.edu | STUDENT | 100 |
-| admin | admin@nus.edu.sg | ADMIN | 100 |
-
-The user seed runs on every container boot and resets these three accounts' username, role and password (not `status`). The supplier seed resets the 21 seeded suppliers from `data/csv/supplier-seed-data.csv`. The credit seed logs in as each of the three accounts through the User Service and initialises their wallets with 100 credits once. Rows created through the API or UI are left alone. A newly registered account gets its 100 credits from the `user.registered` event (welcome grant in the Credit Service), which reaches the Credit Service through `debezium-user`.
-
-The order seed (`services/order-service/src/database/seed.ts`, #126) runs only when `SEED_SAMPLE_ORDERS=true` (the Compose default) and inserts four `OPEN` errands with `createMany({ skipDuplicates: true })`, so rows with the same `orderCode` are never re-inserted:
-
-| Code | Items | Supplier name | Reward | Expires |
+| Username | Email | Role | Initial Grant | Available / Escrow (with `SEED_SAMPLE_ORDERS=true`) |
 |---|---|---|---|---|
-| ORD-98214 | 1x Chicken Rice + 1x Iced Lemon Tea | Fine Food (UTown) | 15 | 180 days after seeding |
-| ORD-54312 | 2x Yong Tau Foo dry with bee hoon | The Deck (Arts Canteen) | 20 | 180 days |
-| ORD-76128 | 1x Iced kopi and 2x kaya toast | Fine Food (UTown) | 12 | 180 days |
-| ORD-86429 | 1x Vegetarian rice with tofu | The Deck (Arts Canteen) | 18 | 180 days |
+| alice | alice@u.nus.edu | STUDENT | 100 | 73 available / 27 in escrow (`ORD-98214` 15 C + `ORD-76128` 12 C) |
+| bob | bob@u.nus.edu | STUDENT | 100 | 62 available / 38 in escrow (`ORD-54312` 20 C + `ORD-86429` 18 C) |
+| admin | admin@nus.edu.sg | ADMIN | 100 | 100 available / 0 in escrow |
 
-Their `requesterId` (`20000000-0000-4000-8000-00000000000{1,2}`) and `supplierId` (`10000000-…`) are fixed UUIDs that do not match the seeded users or suppliers (those get random ids), so no seeded account is their requester and no escrow is held for them. Any student can accept them from the Feed; alice and bob can also post their own.
+The user seed runs on every container boot and resets these three accounts' username, role and password (not `status`), assigning deterministic UUIDs (`20000000-0000-4000-8000-000000000001`..`0003`, PR #162). The supplier seed resets the 21 seeded suppliers from `data/csv/supplier-seed-data.csv` with deterministic UUIDs (`10000000-0000-4000-8000-000000000001`..`0021`). The credit seed logs in as each of the three accounts through the User Service (falling back to their deterministic UUIDs if `user-service` is unreachable on the host), initialises their wallets with 100 credits once, and—when `SEED_SAMPLE_ORDERS=true`—places the `RESERVED` escrow holds for the four sample orders (PR #165). Rows created through the API or UI are left alone. A newly registered account gets its 100 credits from the `user.registered` event (welcome grant in the Credit Service), which reaches the Credit Service through `debezium-user`.
+
+The order seed (`services/order-service/src/database/seed.ts`, #126, #162) runs only when `SEED_SAMPLE_ORDERS=true` (the Compose default) and inserts four `OPEN` errands with `createMany({ skipDuplicates: true })`, so rows with the same `orderCode` are never re-inserted:
+
+| Code | Requester | Items | Supplier name | Reward | Expires |
+|---|---|---|---|---|---|
+| ORD-98214 | alice (`20000000-…-0001`) | 1x Chicken Rice + 1x Iced Lemon Tea | Fine Food (UTown) (`SUP-001`) | 15 | 180 days after seeding |
+| ORD-54312 | bob (`20000000-…-0002`) | 2x Yong Tau Foo dry with bee hoon | The Deck (Arts Canteen) (`SUP-002`) | 20 | 180 days |
+| ORD-76128 | alice (`20000000-…-0001`) | 1x Iced kopi and 2x kaya toast | Fine Food (UTown) (`SUP-001`) | 12 | 180 days |
+| ORD-86429 | bob (`20000000-…-0002`) | 1x Vegetarian rice with tofu | The Deck (Arts Canteen) (`SUP-002`) | 18 | 180 days |
+
+Because `alice` owns `ORD-98214` and `ORD-76128` and `bob` owns `ORD-54312` and `ORD-86429`, each student sees the other's two open errands on the Feed as accept-able and their own two under Tasks posted, backed by matching `RESERVED` escrows in `credit_db` (PRs #162, #165).
 
 Root shortcut for host-based seeding: `npm run db:seed` runs the user, supplier, order and credit seeds in that order.
 
@@ -96,6 +100,7 @@ npm run dev:apps                 # student admin
 npm run dev -- user supplier     # any subset of: student admin user supplier order credit notif
 npm run dev -w services/order-service                      # one workspace, plain npm
 npm run db:migrate --workspace=@campus-errand/<service>   # scripts/prisma-migrate.mjs <service> dev; only after a schema change
+npm run db:deploy                                          # deploys migrations across all five service databases
 npm run db:seed    --workspace=@campus-errand/<service>   # or npm run db:seed at the root for all four seeds
 npm run typecheck                                          # all 10 workspaces; run after every code change
 docker compose up --no-deps -d debezium-user debezium-order debezium-credit   # after the user, order and credit migrations: publishes the outboxes of host-run services
@@ -138,4 +143,4 @@ The drivers write their JSON results and the browser screenshots under the git-i
 | A new order stays `PENDING`, a new account has no wallet, or notifications never arrive in host-based dev | No service publishes its outbox any more (#144, #156); the `debezium-user`, `debezium-order` and `debezium-credit` containers do. Run the migrations, then `docker compose up --no-deps -d debezium-user debezium-order debezium-credit`. |
 | A Debezium container restarts in a loop with a `NullPointerException` on the order connector | `docker/debezium/application.properties` must keep `route.topic.replacement=\\${routedByValue}` with two backslashes (#155). |
 
-Full detail (main @ 1bcd842): [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md) (Quick Start, Local Development Workflow, Testing & Verification), [`CLAUDE.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/CLAUDE.md) sections 4 and 5, [[Deployment and Configuration]], [[Testing and Evidence]].
+Full detail (main @ 7c43af1): [`README.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/README.md) (Quick Start, Local Development Workflow, Testing & Verification), [`CLAUDE.md`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/main/CLAUDE.md) sections 4 and 5, [[Deployment and Configuration]], [[Testing and Evidence]].

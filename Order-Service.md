@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced Order Service reference to main @ 7c43af1 (PR #162 deterministic sample order seed UUIDs; PR #165 courier POST /:id/unassign, preserved courierId on requester cancel, sample order escrow alignment in credit-service, and 52 unit tests).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: Debezium CDC for the order outbox (debezium-order, escaped routedByValue) and for the Credit results (no polling relay anywhere), the reservation-result consumer, request pipeline, start-up / shutdown and listing diagrams, create request and OrderDTO examples, courier CANCELLED orders in the activity history (PR #157), corrected config defaults, migration and seed facts, test files and the CDC-backed messaging suite, removed docs/ links. Facts as built; no design or rationale content.
 Author review: <to be completed by Reallyeasy1>
@@ -23,13 +27,13 @@ Author review: <to be completed by Reallyeasy1>
 
 # Order Service
 
-Port **8003**, database **`order_db`**, entry `services/order-service/src/index.ts`. Owns the errand lifecycle: create with an asynchronous credit reservation saga (`PENDING → OPEN` or `REJECTED`), list and search, single-winner accept, pickup (`IN_TRANSIT`), deliver, requester confirmation, cancellation, expiry, and admin cancel / complete / unassign. Every transition writes its event to `outbox_events` in the same transaction as the status change; the `debezium-order` container tails that table through PostgreSQL logical replication and publishes each row to `campus.events`. The process holds one broker connection, the consumer of `credit.reservation.succeeded` / `credit.reservation.failed` on the `order-service.events` quorum queue. Built in PR #112; admin routes in PR #116; `courierUsername` on events in PR #121; reservation saga from PR #123; `@campus-errand/messaging` consumer in PR #145; Approach B2 with Debezium CDC and the `requesterId` / `courierId` filters by PR #153; Debezium for every outbox in PR #156; courier `CANCELLED` orders in the activity history in PR #157.
+Port **8003**, database **`order_db`**, entry `services/order-service/src/index.ts`. Owns the errand lifecycle: create with an asynchronous credit reservation saga (`PENDING → OPEN` or `REJECTED`), list and search, single-winner accept, pickup (`IN_TRANSIT`), deliver, requester confirmation, cancellation, courier unassign, expiry, and admin cancel / complete / unassign. Every transition writes its event to `outbox_events` in the same transaction as the status change; the `debezium-order` container tails that table through PostgreSQL logical replication and publishes each row to `campus.events`. The process holds one broker connection, the consumer of `credit.reservation.succeeded` / `credit.reservation.failed` on the `order-service.events` quorum queue. Built in PR #112; admin routes in PR #116; `courierUsername` on events in PR #121; reservation saga from PR #123; `@campus-errand/messaging` consumer in PR #145; Approach B2 with Debezium CDC and the `requesterId` / `courierId` filters by PR #153; Debezium for every outbox in PR #156; courier `CANCELLED` orders in the activity history in PR #157; deterministic sample order seeding in PR #162; courier unassign (`POST /:id/unassign`), preserving `courierId` on requester cancel, and sample order escrow alignment in PR #165.
 
 See also: [[Architecture]], [[Credit Service]], [[Data Model]].
 
 ## How it works
 
-Diagrams drawn from the code on main @ 1bcd842. Solid arrows are HTTP or in-process calls; dotted arrows are triggers, WAL CDC streams, or broker messages.
+Diagrams drawn from the code on main @ 7c43af1. Solid arrows are HTTP or in-process calls; dotted arrows are triggers, WAL CDC streams, or broker messages.
 
 ### Components
 
@@ -65,10 +69,10 @@ stateDiagram-v2
   IN_TRANSIT --> DELIVERED : /deliver (assigned courier)
   DELIVERED --> COMPLETED : /complete (requester) or /admin/complete
   OPEN --> CANCELLED : /cancel (requester) or /admin/cancel
-  ACCEPTED --> CANCELLED : /cancel (requester, courier cleared) or /admin/cancel
+  ACCEPTED --> CANCELLED : /cancel (requester, courier kept) or /admin/cancel
   IN_TRANSIT --> CANCELLED : /admin/cancel
   DELIVERED --> CANCELLED : /admin/cancel
-  ACCEPTED --> OPEN : /admin/unassign (courier cleared, no event)
+  ACCEPTED --> OPEN : /unassign (assigned courier) or /admin/unassign (courier cleared, no event)
   OPEN --> EXPIRED : expiry sweeper, expiresAt at or before now
   REJECTED --> [*]
   COMPLETED --> [*]
@@ -76,7 +80,7 @@ stateDiagram-v2
   EXPIRED --> [*]
 ```
 
-Every transition except `PENDING → REJECTED` and admin unassign writes one outbox row in the same transaction as the status change (`order.reservation.requested`, `order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.cancelled`, `order.expired`). The Credit Service reacts to `order.reservation.requested` (reserve escrow and answer with `credit.reservation.*`), `order.completed` (settle), and `order.cancelled` / `order.expired` (refund); the Notification Service reacts to `order.accepted`, `order.in_transit` and `order.delivered` and acknowledges the other `order.*` keys without a row. A `PENDING` order cannot be cancelled by anyone (409) and is hidden from the open feed; `REJECTED` is terminal. `DISPUTED` exists in the shared `OrderStatus` type but no route sets it.
+Every transition except `PENDING → REJECTED` and courier/admin unassign writes one outbox row in the same transaction as the status change (`order.reservation.requested`, `order.created`, `order.accepted`, `order.in_transit`, `order.delivered`, `order.completed`, `order.cancelled`, `order.expired`). The Credit Service reacts to `order.reservation.requested` (reserve escrow and answer with `credit.reservation.*`), `order.completed` (settle), and `order.cancelled` / `order.expired` (refund); the Notification Service reacts to `order.accepted`, `order.in_transit` and `order.delivered` and acknowledges the other `order.*` keys without a row. A `PENDING` order cannot be cancelled by anyone (409) and is hidden from the open feed; `REJECTED` is terminal. `DISPUTED` exists in the shared `OrderStatus` type but no route sets it.
 
 ### Creating an order: the reservation saga (Approach B2)
 
@@ -282,7 +286,7 @@ sequenceDiagram
   else CANCELLED, EXPIRED or REJECTED
     OS-->>Req: 409 already in terminal state
   else OPEN or ACCEPTED
-    OS->>DB: UPDATE orders SET status = CANCELLED, courier_id = NULL, version + 1<br/>WHERE id AND status = read status AND version = read AND requester_id = caller
+    OS->>DB: UPDATE orders SET status = CANCELLED, version + 1 (courier_id kept)<br/>WHERE id AND status = read status AND version = read AND requester_id = caller
     alt 0 rows (accepted, expired or cancelled in between)
       OS-->>Req: 409 errand was modified concurrently
     else 1 row
@@ -295,7 +299,7 @@ sequenceDiagram
   end
 ```
 
-A requester may cancel while the order is `OPEN` or `ACCEPTED` (`handleCancelOrder` in `order.repository.ts`); from `ACCEPTED` the row's `courier_id` is set to `NULL` while `accepted_at` and `courier_contact_note` are left as they were. A `PENDING` order is refused with its own 409 message. The conditional update matches on the status that was read, so a cancel racing an accept (or the expiry sweeper) ends with a 409 for whichever write came second. The courier is not told: `order.cancelled` is acknowledged by the Notification Service without a row, and the only downstream effect is the refund in the Credit Service.
+A requester may cancel while the order is `OPEN` or `ACCEPTED` (`handleCancelOrder` in `order.repository.ts`); from `ACCEPTED` the row's `courier_id`, `accepted_at` and `courier_contact_note` are preserved so the cancelled errand stays in the courier's activity `history` (PR #165). A `PENDING` order is refused with its own 409 message. The conditional update matches on the status that was read, so a cancel racing an accept (or the expiry sweeper) ends with a 409 for whichever write came second. The courier is not told: `order.cancelled` is acknowledged by the Notification Service without a row, and the only downstream effect is the refund in the Credit Service.
 
 ### Admin intervention
 
@@ -447,7 +451,7 @@ flowchart TD
 
 `handleListOrders` in `order.repository.ts` builds one Prisma `where` object and runs `findMany` and `count` together, so `total` counts the filtered set, not the page. The default view is the open feed: `OPEN` and not yet due, which is why an overdue order disappears from the list before the sweeper marks it `EXPIRED`. `status=ALL` is what the admin portal sends. A caller who is not an admin never sees another user's `PENDING` or `REJECTED` rows, whichever status filter is used. The `requesterId` and `courierId` query parameters (PR #153) are checked in the route: without `ADMIN` they must equal the caller's own id (403 otherwise), and when either is present the default status becomes `ALL`.
 
-`handleGetUserActivity` loads the caller's orders in one query and partitions them in memory: an order the caller requested goes to `requested` until it reaches a terminal state (`REJECTED` included) or passes its `expiresAt`, so a `PENDING` order appears in `requested` while its reservation is in flight; an order the caller is delivering stays in `delivering` until it is completed or cancelled. Since PR #157 a courier's order that was admin-cancelled (it keeps `courier_id` and is `CANCELLED`) appears in the courier's `history`; a requester-cancelled order has its courier cleared and is gone from the courier's query altogether.
+`handleGetUserActivity` loads the caller's orders in one query and partitions them in memory: an order the caller requested goes to `requested` until it reaches a terminal state (`REJECTED` included) or passes its `expiresAt`, so a `PENDING` order appears in `requested` while its reservation is in flight; an order the caller is delivering stays in `delivering` until it is completed or cancelled. Since PRs #157 and #165 a courier's order that was cancelled by either an admin or the requester keeps `courier_id` and appears in the courier's `history`; an order the courier dropped via `POST /:id/unassign` (or an admin unassigned) returns to `OPEN` with `courier_id = null`.
 
 ## Run
 
@@ -491,6 +495,7 @@ Fixed in code: queue `order-service.events`, dead-letter exchange and queue `ord
 | `GET /:id` | any token; a `PENDING` or `REJECTED` order only its requester or ADMIN | — | 200 `{ data: OrderDTO }` |
 | `POST /` | any token (becomes the requester) | `CreateOrderRequest` | **202** `{ data: OrderDTO (status PENDING), message: "Order received. Awaiting credit reservation." }`, header `Location: /api/orders/<id>` |
 | `POST /:id/accept` | any token except the requester | optional `{ courierContactNote }` (≤ 255) | 200 `ACCEPTED` order |
+| `POST /:id/unassign` | assigned courier | — | 200 `OPEN` order, courier, `acceptedAt` and `courierContactNote` cleared |
 | `POST /:id/pickup` | assigned courier | — | 200 `IN_TRANSIT` order |
 | `POST /:id/deliver` | assigned courier | — | 200 `DELIVERED` order |
 | `POST /:id/complete` | requester | — | 200 `COMPLETED` order |
@@ -577,7 +582,8 @@ Errors: body `{ success: false, error }`.
 | pickup | assigned courier | `ACCEPTED` | `IN_TRANSIT` (`pickedUpAt`) | `order.in_transit` |
 | deliver | assigned courier | `IN_TRANSIT` | `DELIVERED` (`deliveredAt`) | `order.delivered` |
 | complete | requester | `DELIVERED` | `COMPLETED` (`completedAt`) | `order.completed` |
-| cancel | requester | `OPEN`, `ACCEPTED` | `CANCELLED` (`courierId` cleared) | `order.cancelled` |
+| cancel | requester | `OPEN`, `ACCEPTED` | `CANCELLED` (`courierId` kept) | `order.cancelled` |
+| unassign | assigned courier | `ACCEPTED` | `OPEN` (`courierId`, `acceptedAt`, `courierContactNote` cleared) | none |
 | expire | sweeper | `OPEN` with `expiresAt` ≤ now | `EXPIRED` | `order.expired` |
 | admin cancel | ADMIN | `OPEN`, `ACCEPTED`, `IN_TRANSIT`, `DELIVERED` | `CANCELLED` (`courierId` kept) | `order.cancelled` |
 | admin complete | ADMIN | `DELIVERED` | `COMPLETED` | `order.completed` |
@@ -618,11 +624,11 @@ Queue `order-service.events` (quorum) bound to `credit.reservation.succeeded` an
 
 The second migration changed the `status` default from `OPEN` to `PENDING`, added `rejection_reason`, and added the two `aggregate_*` columns the Debezium `EventRouter` reads. The service connects as the `order_svc` role, which owns `order_db` (`docker/postgres-init/01-init-databases.sql`); Debezium connects as `postgres`.
 
-Seed (`src/database/seed.ts`): does nothing unless `SEED_SAMPLE_ORDERS=true` (Compose defaults it to `true`); then `createMany` with `skipDuplicates` inserts four `OPEN` orders (`ORD-98214`, `ORD-54312`, `ORD-76128`, `ORD-86429`) with placeholder requester and supplier uuids and `expiresAt` 180 days ahead, leaving existing rows unchanged. It writes no outbox rows and no escrow in `credit_db`. Diagram: [[Data Model]].
+Seed (`src/database/seed.ts`): does nothing unless `SEED_SAMPLE_ORDERS=true` (Compose defaults it to `true`); then `createMany` with `skipDuplicates` inserts four `OPEN` orders (`ORD-98214`, `ORD-54312`, `ORD-76128`, `ORD-86429`, deterministic UUIDs `30000000-0000-4000-8000-000000000001`..`0004`) using the deterministic UUIDs of `alice` (`20000000-...-0001`, `ORD-98214` reward 15 and `ORD-76128` reward 12) and `bob` (`20000000-...-0002`, `ORD-54312` reward 20 and `ORD-86429` reward 18) and of `SUP-001` / `SUP-002` (`10000000-...-000{1,2}`, PR #162) with `expiresAt` 180 days ahead, leaving existing rows unchanged. It writes no outbox rows; `credit-service`'s seed places the matching `RESERVED` escrows in `credit_db` when `SEED_SAMPLE_ORDERS=true` (PR #165). Diagram: [[Data Model]].
 
 ## Tests
 
-- Unit, 49 (`npm run test:unit --workspace=@campus-errand/order-service`, `node --test` via tsx): `test/order.service.test.ts` (36: seed gating, create validation, oversized reward, supplier missing / inactive / unavailable, `PENDING` → `OPEN` / `REJECTED` / `EXPIRED` on the reservation result, durable write failure, accept with and without `courierUsername`, self-accept, single winner, expired accept, happy path to `COMPLETED`, actor checks, cancel rules, expiry sweeper, activity partition, admin cancel / complete / unassign and `expectedVersion`, search) and `test/app.test.ts` (13: health and readiness, 401 without a token, the lifecycle over HTTP, 409 on a second claim, 400 on bad paging and bad bodies, 403 for students on admin routes, admin cancel / complete / unassign, `requesterId` / `courierId` filters). `test/helpers.ts` holds the fake repository (mirrors the activity partition, including courier `CANCELLED` orders in `history`).
+- Unit, 52 (`npm run test:unit --workspace=@campus-errand/order-service`, `node --test` via tsx): `test/order.service.test.ts` (38: seed gating, create validation, oversized reward, supplier missing / inactive / unavailable, `PENDING` → `OPEN` / `REJECTED` / `EXPIRED` on the reservation result, durable write failure, accept with and without `courierUsername`, self-accept, single winner, expired accept, courier unassign, happy path to `COMPLETED`, actor checks, cancel rules, expiry sweeper, activity partition, admin cancel / complete / unassign and `expectedVersion`, search) and `test/app.test.ts` (14: health and readiness, 401 without a token, the lifecycle over HTTP, courier unassign, 409 on a second claim, 400 on bad paging and bad bodies, 403 for students on admin routes, admin cancel / complete / unassign, `requesterId` / `courierId` filters). `test/helpers.ts` holds the fake repository (mirrors the activity partition, including courier `CANCELLED` orders in `history`).
 - Messaging (`npm run test:messaging --workspace=@campus-errand/order-service`, `test/reservation.messaging.test.ts`): runs the Order and Credit consumers together against a real broker and two migrated `_test` databases (`ORDER_TEST_DATABASE_URL`, `CREDIT_TEST_DATABASE_URL`, `CREDIT_TEST_RABBITMQ_URL` with the `credit_test` account and `credit-test.*` resources, `SAGA_TEST_EXCHANGE`, default `credit-test.saga-cdc.events`). The Credit results travel through a real Debezium connector: `npm test` (`scripts/ci/run-all-tests.mjs`) deploys `order_messaging_test` and `credit_messaging_test`, starts `debezium-credit-messaging` from `docker-compose.test.yml` (profile `messaging`, `credit.properties` with slot `debezium_credit_messaging` and the `credit_test` sink account), waits for the slot to stream with `scripts/ci/wait-for-cdc.mjs`, runs the suite and stops the connector. The test publishes the order outbox rows itself (`flushOrderOutbox`, which marks them `DELIVERED` in the test database). Covers failure classification, the `PENDING` saga to `OPEN` / `REJECTED` / `EXPIRED`, offline consumers, persisted results, duplicate results, insufficient funds, late-success expiry refund, atomic rollback and restart recovery.
 - Acceptance: `scripts/uat/uat-cdc.mjs` (part of `npm run test:acceptance`) drives `POST /api/orders` (202), `GET /api/orders/:id` and `POST /api/orders/:id/cancel` through the gateway against the running stack to check User, Order and Credit Debezium delivery end to end; `scripts/uat/uat-notifications.mjs` and `uat-d2-ui.mjs` publish order events straight to the broker as `order_service` instead.
 

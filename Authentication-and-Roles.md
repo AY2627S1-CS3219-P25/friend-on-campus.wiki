@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced Authentication and Roles matrix to main @ 7c43af1 (added courier unassign POST /api/orders/:id/unassign under assigned-courier actions from PR #165).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: order read-scoping rows split by rule with the file that checks each, the escrow route removal attributed to PR #124, the order-service ORDER_DEV_AUTH fallback, the PostgreSQL roles as created by 01-init-databases.sql (REVOKE CONNECT, database owners) and the RabbitMQ accounts as defined in definitions.json (no separate debezium user; the Debezium connectors use the owning service's account).
 Author review: <to be completed by Reallyeasy1>
@@ -110,7 +114,7 @@ Two stored roles, `STUDENT` (every new registration) and `ADMIN`. A request with
 | order | Filter the list by `requesterId` or `courierId` | 401 | only with the caller's own id (403 otherwise) | any id |
 | order | Read one errand (`GET /api/orders/:id`) | 401 | yes; a `PENDING` or `REJECTED` order of another requester → 403 | yes |
 | order | Accept an errand | 401 | yes, not your own (400) | yes, not your own (no role check) |
-| order | Pick up, deliver | 401 | assigned courier only (403 otherwise) | assigned courier only |
+| order | Pick up, deliver, unassign (`POST /:id/unassign`) | 401 | assigned courier only (403 otherwise) | assigned courier only |
 | order | Complete, cancel | 401 | requester only (403 otherwise) | requester only |
 | order | Admin cancel, complete, unassign (`/:id/admin/*`) | 401 | 403 | yes; `reason` required |
 | credit | Own wallet and ledger (`GET /api/credits/wallet`, `GET /api/credits/ledger`) | 401 | yes | yes |

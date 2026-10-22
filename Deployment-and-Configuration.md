@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced Deployment and Configuration reference to main @ 7c43af1 (PR #159 supplier-service /ready healthcheck and nginx /api/health/<service>/(health|ready) routes; PR #162 root db:deploy script; PR #165 SEED_SAMPLE_ORDERS passed to credit-service).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: the three Debezium containers and their property files, volumes and start order; user-service without RabbitMQ; the 5 s x 5 retry defaults and the order-service dead-letter exchange; no debezium broker account; generate-jwt-keys printing to stdout; the Databases section, the isolated test stack (docker-compose.test.yml, the Credit CDC messaging container); docs/ links replaced. No rationale.
 Author review: <to be completed by Reallyeasy1>
@@ -19,7 +23,7 @@ Author review: <to be completed by Reallyeasy1>
 
 # Deployment and configuration
 
-Everything runs locally with Docker Compose (`docker-compose.yml`); there is no cloud deployment. CI runs on GitHub Actions on every pull request and every push to `main` (see [[Testing and Evidence]]). Getting it running: [[Getting Started]]. State on main @ 1bcd842.
+Everything runs locally with Docker Compose (`docker-compose.yml`); there is no cloud deployment. CI runs on GitHub Actions on every pull request and every push to `main` (see [[Testing and Evidence]]). Getting it running: [[Getting Started]]. State on main @ 7c43af1.
 
 ## Containers
 
@@ -28,7 +32,7 @@ Everything runs locally with Docker Compose (`docker-compose.yml`); there is no 
 | `postgres` | `postgres:16.15-alpine3.24` (digest-pinned), started with `-c wal_level=logical` | 5432 | `pg_isready -U postgres` | — | — |
 | `rabbitmq` | `rabbitmq:3.13.7-management-alpine` (digest-pinned) | 5672, 15672 | `su-exec rabbitmq rabbitmq-diagnostics check_port_connectivity`, 60 s start period | — | — |
 | `user-service` | `services/user-service/Dockerfile` | 8001 | `GET /ready` | postgres healthy | — |
-| `supplier-service` | `services/supplier-service/Dockerfile` | 8002 | `GET /health` | postgres healthy | — |
+| `supplier-service` | `services/supplier-service/Dockerfile` | 8002 | `GET /ready` | postgres healthy | — |
 | `order-service` | `services/order-service/Dockerfile` | 8003 | `GET /health` | postgres, rabbitmq healthy | `unless-stopped` |
 | `credit-service` | `services/credit-service/Dockerfile` | 8004 | `GET /health` | postgres, rabbitmq, user-service healthy | `unless-stopped` |
 | `notification-service` | `services/notification-service/Dockerfile` | 8005 | `GET /ready` (database answers and consumer bound) | postgres, rabbitmq healthy | `unless-stopped` |
@@ -76,6 +80,7 @@ Both use `resolver 127.0.0.11 valid=30s` with the upstream in a variable, so a r
 | `/api/credits/escrow` | `return 403` (the escrow HTTP routes were removed; issue #42) |
 | `/api/credits/`, `= /api/credits` | credit-service:8004 |
 | `/api/notifications/`, `= /api/notifications` | notification-service:8005 |
+| `/api/health/<service>/health`, `/api/health/<service>/ready` | `<service>-service`: `/health` and `/ready` (`user`, `supplier`, `order`, `credit`, `notification`, PR #159) |
 | `/ws/` | notification-service:8005 `/` (WebSocket upgrade, 86400 s read and send timeouts) |
 | `= /admin` | 301 to `/admin/` |
 | `/admin/` | admin-portal:5174 |
@@ -106,7 +111,7 @@ For a Compose-only run, `npm run generate:jwt-keys > .env` is enough: every othe
 | `JWT_ACCESS_TOKEN_TTL` | user-service | `15m` | access-token lifetime (`<n>` followed by `s`, `m`, `h` or `d`) |
 | `JWT_REFRESH_TOKEN_TTL`, `JWT_PERSISTENT_REFRESH_TOKEN_TTL` | user-service | `1d`, `30d` | refresh-session idle lifetime without / with `keepLoggedIn` |
 | `CORS_ORIGIN` | user-service | `http://localhost:5173` | browser origin allowed to call user-service |
-| `SEED_SAMPLE_ORDERS` | order-service | `true` | `false` skips the four sample orders in the order seed |
+| `SEED_SAMPLE_ORDERS` | order-service, credit-service | `true` | `false` skips the four sample orders and their initial escrow holds |
 | `VITE_SHOW_WS_STATUS` | student-app build arg | `true` | `false` hides the "WS Hub" status line; needs an image rebuild |
 | `RABBITMQ_URL` | not passed (Compose sets each consumer's own) | — | optional global override for host-based runs; otherwise order, credit and notification use their own accounts |
 | `<SERVICE>_DATABASE_URL` (`USER_`, `SUPPLIER_`, `ORDER_`, `CREDIT_`, `NOTIFICATION_`) | not passed (Compose sets `DATABASE_URL`) | the `localhost:5432` URL with that service's role | host-based runs: `config.ts` and `scripts/prisma-migrate.mjs` copy it into `DATABASE_URL` when that is unset |
@@ -133,6 +138,7 @@ Every backend reads `PORT` and `DATABASE_URL`. In Compose `DATABASE_URL` is `pos
 | order | `ORDER_DEV_AUTH` | — | unset; `1` or `true` lets the service start without `JWT_PUBLIC_KEY` and trust an `x-user-id` header (development only) |
 | credit | `RABBITMQ_URL` | `amqp://credit_service:credit-service-dev@rabbitmq:5672/campus` | same, host `localhost` |
 | credit | `USER_SERVICE_URL` | `http://user-service:8001` | `http://localhost:8001` (used only by the wallet seed) |
+| credit | `SEED_SAMPLE_ORDERS` | `${SEED_SAMPLE_ORDERS:-true}` | unset = no sample order escrow holds |
 | credit | `CREDIT_EXCHANGE`, `CREDIT_QUEUE` | — | `campus.events`, `credit-service.events` |
 | credit | `CREDIT_DLX`, `CREDIT_DLQ` | — | `campus.events.dlx`, `credit-service.events.dlq` |
 | credit | `CREDIT_RETRY_DELAY_MS`, `CREDIT_RETRY_LIMIT` | — | 5000, 5 |
@@ -201,7 +207,7 @@ A `rabbitmq_data` volume that still holds the classic queues from before PR #145
 
 ## Running outside Docker
 
-`docker compose up postgres rabbitmq -d`, then `npm run dev` (all seven workspaces through `scripts/dev.mjs`, prefixed logs), `npm run dev:services`, `npm run dev:apps`, or `npm run dev -- <user|supplier|order|credit|notif|student|admin>`. Migrations and seeds per service: `npm run db:migrate --workspace=@campus-errand/<service>` (`prisma migrate dev` through `scripts/prisma-migrate.mjs`, which reads the root `.env` and `<SERVICE>_DATABASE_URL`), `db:deploy`, `db:seed`; `npm run db:seed` at the root seeds user, supplier, order and credit. Each service's defaults point at `localhost:5432/<its db>` with its own role and (order, credit, notification) `localhost:5672/campus` with its own broker account. Without the Debezium containers no event leaves any outbox table: run the migrations for `user_db`, `order_db` and `credit_db` first, then `docker compose up --no-deps -d debezium-user debezium-order debezium-credit` (they read `postgres:5432` inside the Compose network, so the host-run services and the containers share the same databases). If a native PostgreSQL or RabbitMQ owns 5432 or 5672, map the containers elsewhere with a Compose override and set the `*_DATABASE_URL` / `RABBITMQ_URL` variables for the host-run services.
+`docker compose up postgres rabbitmq -d`, then `npm run dev` (all seven workspaces through `scripts/dev.mjs`, prefixed logs), `npm run dev:services`, `npm run dev:apps`, or `npm run dev -- <user|supplier|order|credit|notif|student|admin>`. Migrations and seeds per service: `npm run db:migrate --workspace=@campus-errand/<service>` (`prisma migrate dev` through `scripts/prisma-migrate.mjs`, which reads the root `.env` and `<SERVICE>_DATABASE_URL`), `db:deploy`, `db:seed`; `npm run db:deploy` at the root deploys all five databases and `npm run db:seed` seeds user, supplier, order and credit. Each service's defaults point at `localhost:5432/<its db>` with its own role and (order, credit, notification) `localhost:5672/campus` with its own broker account. Without the Debezium containers no event leaves any outbox table: run the migrations for `user_db`, `order_db` and `credit_db` first, then `docker compose up --no-deps -d debezium-user debezium-order debezium-credit` (they read `postgres:5432` inside the Compose network, so the host-run services and the containers share the same databases). If a native PostgreSQL or RabbitMQ owns 5432 or 5672, map the containers elsewhere with a Compose override and set the `*_DATABASE_URL` / `RABBITMQ_URL` variables for the host-run services.
 
 ## Resetting
 

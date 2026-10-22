@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Antigravity (model: Claude Opus 4.6), date: 2026-10-22
+Scope: Synced Credit Service reference to main @ 7c43af1 (PR #165 sample order escrow seeding when SEED_SAMPLE_ORDERS=true and offline deterministic user UUID fallback in src/database/seed.ts).
+Author review: <to be completed by yanhwee>
+
 Tool: Claude Code (model: Claude Fable 5.1 subagent, Claude Fable 5.1 session), date: 2026-10-21
 Scope: Merged the author's 2026-10-21 sync with the parallel rewrite and refreshed to main @ 1bcd842: the reservation results now leave credit_outbox_events through the debezium-credit container (messaging/outbox.ts and its relay settings are gone), the quorum-queue consumer with infrastructure / transient / permanent classes and 5 s requeue delay, reservation, welcome-grant, refund, read and start-up diagrams, corrected refund-without-escrow behaviour, config defaults, event fields, migration names, seed and test facts, removed docs/ links. Facts as built; no design or rationale content.
 Author review: <to be completed by Reallyeasy1>
@@ -29,7 +33,7 @@ See also: [[Architecture]], [[Order Service]], [[Data Model]].
 
 ## How it works
 
-Diagrams drawn from the code on main @ 1bcd842.
+Diagrams drawn from the code on main @ 7c43af1.
 
 ### Components
 
@@ -351,7 +355,7 @@ There is no reconnect logic for the consumer: a connection or consumer `error` c
 ```bash
 npm run db:generate --workspace=@campus-errand/credit-service
 npm run db:deploy   --workspace=@campus-errand/credit-service   # scripts/prisma-migrate.mjs credit deploy
-npm run db:seed     --workspace=@campus-errand/credit-service   # needs the User Service running and seeded
+npm run db:seed     --workspace=@campus-errand/credit-service   # logs in via User Service when running, or falls back to the deterministic seed UUIDs offline
 npm run dev -- credit                                           # scripts/dev.mjs; or `npm run dev` for everything
 ```
 
@@ -364,6 +368,7 @@ npm run dev -- credit                                           # scripts/dev.mj
 | `PORT` (or `CREDIT_SERVICE_PORT`) | HTTP port | `8004` |
 | `DATABASE_URL` (or `CREDIT_DATABASE_URL`) | Prisma connection | `postgresql://credit_svc:credit-service-dev@localhost:5432/credit_db` (Compose: `postgresql://credit_svc:credit-service-dev@postgres:5432/credit_db`) |
 | `USER_SERVICE_URL` | seed only: log in as the seeded users to read their ids | `http://localhost:8001` (Compose: `http://user-service:8001`) |
+| `SEED_SAMPLE_ORDERS` | seed only: `true` reserves escrow holds for the four sample orders (Compose: `${SEED_SAMPLE_ORDERS:-true}`) | unset |
 | `JWT_PUBLIC_KEY` | access-token verification | required; start-up fails without it |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | required `iss` / `aud` | `friend-on-campus-user-service`, `friend-on-campus-services` |
 | `RABBITMQ_URL` | consumer connection | `amqp://credit_service:credit-service-dev@localhost:5672/campus` (Compose: `…@rabbitmq:5672/campus`) |
@@ -448,7 +453,7 @@ The `credit_service` broker account may publish only these two keys on `campus.e
 
 ### Seed
 
-`src/database/seed.ts` logs in to the User Service as `alice@u.nus.edu`, `bob@u.nus.edu` and `admin@nus.edu.sg` (`Password123!`), reads each user id, logs out, then initialises each wallet once (100 credits). Existing wallets, grants and ledgers are kept.
+`src/database/seed.ts` resolves the user IDs of `alice@u.nus.edu`, `bob@u.nus.edu` and `admin@nus.edu.sg` (`Password123!`) by logging in to the User Service and logging out (or, when run from the CLI while `user-service` is unreachable, falls back to their deterministic UUIDs `20000000-0000-4000-8000-000000000001`..`0003`), then initialises each wallet once (100 credits). When `SEED_SAMPLE_ORDERS=true`, it also idempotently reserves escrow for the four sample orders (`30000000-0000-4000-8000-000000000001`..`0004`, rewards 15, 20, 12, 18), leaving `alice` with 73 available / 27 escrow and `bob` with 62 available / 38 escrow (PR #165). Existing wallets, grants, escrows and ledgers are kept.
 
 ## Data
 
@@ -474,6 +479,6 @@ All need PostgreSQL (`CREDIT_TEST_DATABASE_URL`, ending in `_test`); the messagi
 | `test:integration` | `tests/credits.integration.test.ts` | 404 on a missing wallet without writes; JWT validation and wallet / ledger ownership, spoofed identity rejection, public health endpoints; the removed escrow HTTP routes answer 404; reserve / settle / refund through `CreditService` directly, validation, concurrent create / reserve / settle, rollback on database failure |
 | `test:messaging` | `tests/messaging.integration.test.ts` | Real RabbitMQ: grants, event idempotency, concurrency, confirms and returns, DLQ, requeue retries, database rollback, readiness, retry survival across a restart, redelivery after a crash between commit and ack |
 | `test:migration` | `tests/migration.integration.test.ts` | Applies `20260924050000_init` into a fresh schema and checks that exactly its five tables exist, empty, with the uniqueness and CHECK constraints enforced |
-| `test:seed` | `tests/seed.integration.test.ts` | Three 100-credit wallets with one grant each; balances and ledger kept on concurrent reruns; identity failure before writes; session cleanup |
+| `test:seed` | `tests/seed.integration.test.ts` | Three 100-credit wallets with one grant each; sample order escrow reservations when `SEED_SAMPLE_ORDERS=true` and offline deterministic UUID fallback; balances and ledger kept on concurrent reruns; identity failure before writes; session cleanup |
 
 The Order Service's `test:messaging` (`services/order-service/test/reservation.messaging.test.ts`) runs this service's consumer and service together with the Order consumer to cover the reservation saga end to end; the results travel through a real Debezium connector (`debezium-credit-messaging` from `docker-compose.test.yml`, started and awaited by `npm test`). Commands run with `--workspace=@campus-errand/credit-service`. See [[Testing and Evidence]].
