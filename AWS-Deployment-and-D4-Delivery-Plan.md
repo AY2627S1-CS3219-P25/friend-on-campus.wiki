@@ -4,13 +4,14 @@ Tool: Codex, 2026-10-22
 Original scope: Repository/wiki review and broad AWS deployment proposal.
 Revision scope: Reduced D4 deployment design, feature scope, workload estimates, dependency gates and submission plan for a 2–3 week window.
 Illustration revision: Expanded AWS topology, container, event, release and recovery explanations with official AWS icons; preserved the D4 scope, owners and delivery gates.
+Visual polish scope: Unified all seven diagrams with fixed typography, aligned cards, clearer connectors, phase grouping and wiki-width review. Architecture, budgets and delivery commitments are unchanged.
 Publication scope: Published the existing revised document to the GitHub Wiki at Reallyeasy1's request, with page navigation and an explicit proposal status. No implementation or human review is claimed.
 Author review: Pending. Estimates and recommendations require team validation. This document does not claim implementation, test results or team availability.
 -->
 
 # Friend on Campus — AWS Design and D4 Delivery Plan
 
-**Revision:** 3 — illustrated AWS design; delivery within 2–3 weeks
+**Revision:** 4 — polished diagrams; delivery within 2–3 weeks
 
 **Planning date:** 22 October 2026
 
@@ -127,7 +128,7 @@ Start with **4.1** for the AWS layout and **4.2** for the containers. Read **4.3
 
 ### 4.1 The AWS layout: one public entry point, one application host
 
-![AWS network diagram: HTTPS enters an Application Load Balancer spanning two public subnets, then reaches one EC2 host on port 8443. ACM supplies the public certificate and retained EBS holds application state.](https://github.com/user-attachments/assets/54356da9-6726-4262-bb0f-5669544834a1)
+![AWS network diagram: HTTPS enters an Application Load Balancer spanning two public subnets, then reaches one EC2 host on port 8443. ACM supplies the public certificate and retained EBS holds application state.](https://github.com/user-attachments/assets/6e6c2ebf-e3c6-41a4-a24a-3c69e18104ff)
 
 **Walk through the diagram:**
 
@@ -158,7 +159,7 @@ The illustrations use [official AWS architecture icons](https://aws.amazon.com/a
 
 ### 4.2 Inside EC2: reuse the existing service boundaries
 
-![EC2 runtime diagram: NGINX routes to two built frontends and backend containers; PostgreSQL, three Debezium publishers and RabbitMQ share retained storage; only Order calls Bedrock.](https://github.com/user-attachments/assets/c9faa0f5-52a2-4a8f-a93b-01497f1cd997)
+![EC2 runtime diagram: NGINX routes to two built frontends and backend containers; PostgreSQL, three Debezium publishers and RabbitMQ share retained storage; only Order calls Bedrock.](https://github.com/user-attachments/assets/d5c8ae18-d0b3-4852-91a5-6b93ac1f851d)
 
 NGINX is the **only container with a published host port** in the proposed production configuration. The frontends are built static applications, not development servers. User, Supplier, Order, Credit and Notification remain separate backend processes. Add Chat only after its integration gate passes.
 
@@ -186,26 +187,7 @@ Bedrock is an AWS service outside EC2. Order calls it over HTTPS for a draft; th
 
 The sequence below is the delivery contract to preserve and verify during migration. It groups Order with its database to keep the drawing readable; **CDC reads PostgreSQL's WAL, not an HTTP endpoint on Order**. Browser HTTP and WebSocket connections pass through the ALB and NGINX, omitted here so the event order is clear.
 
-```mermaid
-sequenceDiagram
-    participant C as Courier
-    participant O as Order + DB
-    participant E as CDC + RabbitMQ
-    participant N as Notification
-    participant R as Requester
-    C->>O: Accept errand via HTTPS
-    O->>O: Commit state and outbox together
-    O-->>C: Acceptance response
-    E->>O: Read committed outbox through WAL
-    E->>N: Deliver event, possibly more than once
-    N->>N: Deduplicate and persist notification
-    N-->>E: Acknowledge durable processing
-    opt Requester is connected
-        N-->>R: Best-effort WebSocket update
-    end
-    R->>N: Fetch history after reconnect
-    N-->>R: Persisted notifications
-```
+![Notification sequence: accept and commit the outbox, process the event durably, then deliver live updates or recover from history.](https://github.com/user-attachments/assets/8fdeb357-bbab-4f54-83c0-f7478d52fee4)
 
 The acceptance response does not wait for the requester to be online. A disconnected socket must not erase the notification. A replayed event must not create a second visible item. Acknowledgement and live delivery must be arranged so that a lost WebSocket update can be recovered from history. Check the actual consumer and transaction boundaries against this contract; the drawing is not evidence that all edge cases already pass.
 
@@ -247,9 +229,9 @@ Fetch configuration into restricted, untracked host files and mount/inject only 
 
 ### 4.6 A release from GitHub to EC2
 
-![Release diagram: GitHub Actions obtains an OIDC role, publishes tested ECR images and invokes Systems Manager. EC2 pulls exact digests, reads configuration and sends telemetry to CloudWatch.](https://github.com/user-attachments/assets/9ad8ea75-9162-47d1-b9a3-e6e5bb449ddd)
+![Release diagram: GitHub Actions obtains an OIDC role, publishes tested ECR images and invokes Systems Manager. EC2 pulls exact digests, reads configuration and sends telemetry to CloudWatch.](https://github.com/user-attachments/assets/c6566b2c-e03d-44c8-84de-63ab20342c4f)
 
-The numbers show a logical workflow, not separate machines. GitHub uses the assumed IAM role to call AWS; IAM does not itself run the deployment. The SSM connection represents command delivery through the agent's outbound connection, not an inbound port. Configuration is loaded **before** migrations and container startup; the numbered side connections identify responsibilities rather than prescribing that ordering.
+The arrows show deployment actions and supporting AWS calls. GitHub uses the assumed IAM role to call AWS; IAM does not itself run the deployment. The SSM arrow represents command delivery through the agent's outbound connection. Pull and read arrows show requests made by EC2. Configuration is loaded **before** migrations and container startup, as shown in the release-script panel.
 
 **Build once, promote deliberately:** after required CI checks pass for the selected commit, publish images to ECR and produce a release manifest. Store that manifest as a versioned CI/release artifact and retain an operator-accessible copy. It should identify the source commit, every image digest, Compose/gateway configuration revision, migration version and configuration references. Use the same release artifacts locally and in AWS; do not rebuild on EC2 or deploy the latest branch tip accidentally.
 
@@ -281,7 +263,7 @@ Production Compose must not accidentally inherit the development `ports` entries
 
 ### 4.7 Persistent data, checkpoints and recovery
 
-![Backup and recovery diagram: quiesce the complete data volume, create an EBS snapshot, restore it in the target Availability Zone and rebuild EC2 using the matching release manifest.](https://github.com/user-attachments/assets/486a5075-ffcb-4280-abae-f1fa3f1459a6)
+![Backup and recovery diagram: quiesce the complete data volume, create an EBS snapshot, restore it in the target Availability Zone and rebuild EC2 using the matching release manifest.](https://github.com/user-attachments/assets/f75f4082-8292-4039-878c-731ea98934c5)
 
 | State | Location / handling | Why it matters |
 |---|---|---|
@@ -311,21 +293,7 @@ Keep local and cloud demo data independent. Never restore only an old database b
 
 ### 4.8 When something fails: restart, roll back or restore?
 
-```mermaid
-flowchart TB
-    Alert["Alert or failed smoke test"] --> Triage{"What failed?"}
-    Triage -->|"One process; data healthy"| Restart["Inspect logs and restart affected container"]
-    Triage -->|"New release; schema compatible"| Rollback["Restore previous image/config manifest"]
-    Triage -->|"Host or data failure"| Isolate["Maintenance and isolate old writers"]
-    Isolate --> Disk{"Retained volume healthy?"}
-    Disk -->|"Yes"| Reattach["Rebuild host and reattach volume"]
-    Disk -->|"No"| Restore["Restore coherent checkpoint"]
-    Restart --> Verify["Check readiness and critical journeys"]
-    Rollback --> Verify
-    Reattach --> Verify
-    Restore --> Verify
-    Verify --> Outcome["Reopen only after checks pass"]
-```
+![Recovery decision tree: restart a failed process, roll back a compatible release, or recover the host and data; verify before reopening.](https://github.com/user-attachments/assets/f1163798-92c3-4abb-878b-ffc4a787b673)
 
 An incompatible migration or uncertain data integrity goes to maintenance and investigation. Do not force it into the convenient image-rollback branch. If checks still fail, keep ingress in maintenance and preserve evidence.
 
@@ -373,7 +341,7 @@ Cost **EC2, ALB, EBS/snapshots, public IPv4, ECR, CloudWatch, protected configur
 
 Agree the ceiling by 23 October, configure budget alerts, limit log/image/snapshot retention and model usage, and record a cleanup date **after the actual demo slot**. Alerts do not cap spending. Stopping EC2 alone does not remove the ALB, retained volumes or snapshots: inventory and remove resources deliberately after preserving submission evidence.
 
-**Editable illustrations:** [Download PNGs, SVGs and the diagram generator](https://github.com/user-attachments/files/33828572/Friend-on-Campus-AWS-Diagram-Sources.zip). The bundle includes source attribution and rendering instructions. Update these proposal diagrams to match the deployed system before the assessed demonstration.
+**Editable illustrations:** [Download PNGs, SVGs and the diagram generator](https://github.com/user-attachments/files/33830153/Friend-on-Campus-AWS-Diagram-Sources.zip). All seven figures share the same visual style. The bundle includes PNG and SVG exports, editable layout code, Mermaid source definitions, source attribution and rendering instructions. Update these proposal diagrams to match the deployed system before the assessed demonstration.
 
 
 ## 5. Smallest complete version of each nice-to-have
@@ -450,23 +418,7 @@ These are part-time effort budgets within calendar windows. They are not full da
 
 ## 7. Dated execution plan and gates
 
-```mermaid
-gantt
-    title D4 calendar windows, Singapore time
-    dateFormat YYYY-MM-DD
-    axisFormat %d %b
-    section Delivery
-    Scope and access checks :2026-10-22, 2026-10-24
-    Core paths and AWS foundation :2026-10-23, 2026-10-29
-    Feature integration :2026-10-29, 2026-11-02
-    Regression and recovery :2026-11-02, 2026-11-05
-    Release freeze :milestone, 2026-11-04, 0d
-    section Submission
-    Evidence and slide drafting :2026-10-29, 2026-11-06
-    Rehearsal and final packaging :2026-11-05, 2026-11-11
-    Internal submission :milestone, 2026-11-10, 0d
-    Course deadline :milestone, 2026-11-11, 0d
-```
+![D4 delivery timeline with overlapping work windows, release freeze on 4 November, internal submission on 10 November at 18:00 and the course deadline on 11 November at 10:00 Singapore time.](https://github.com/user-attachments/assets/0b37b2e1-093d-4e32-a7ad-dc4a90e623f6)
 
 | Date | Work and dependency | Exit evidence / decision |
 |---|---|---|
