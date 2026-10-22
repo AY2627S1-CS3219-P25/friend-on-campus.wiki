@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex, date: 2026-10-22
+Scope: Added the proposed AWS Deployment and D4 Delivery Plan to the page index at Reallyeasy1's request.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-10-21
 Scope: Page index: Milestone D3 row updated for the release check of main @ 1bcd842 and a D3 Screenshots row added; Mock Services row unchanged.
 Author review: <to be completed by Reallyeasy1>
@@ -44,6 +48,7 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 | [[Authentication and Roles]] | How login works, what each role can do, admin lifecycle |
 | [[Frontend Apps]] | Student app and admin portal, screen by screen |
 | [[Deployment and Configuration]] | Containers, healthchecks, gateway routes, environment variables |
+| [[AWS Deployment and D4 Delivery Plan]] | Proposal: AWS architecture, bounded nice-to-haves, ownership and a 2–3 week D4 delivery plan |
 | [[Testing and Evidence]] | The three suites, how to run them, where results are recorded |
 | [[Milestone D2]] | Historical record of the Week 7 progress check; links to its runbook, demo script, question pages, diagrams, evidence, decisions and screenshots |
 | [[Milestone D3]] | The Week 10 progress check: integrated order and credit lifecycle demo script, consistency trade-offs, implementation evidence, acceptance run on main @ 1bcd842 |
