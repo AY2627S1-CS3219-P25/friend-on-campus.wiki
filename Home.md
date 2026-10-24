@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex (model: GPT-6), date: 2026-10-24
+Scope: Linked the Chat Service Design and Reliability Plan requested by Reallyeasy1; marked it as a proposal grounded in PR #148.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex, date: 2026-10-22
 Scope: Added the proposed AWS Deployment and D4 Delivery Plan to the page index at Reallyeasy1's request.
 Author review: <to be completed by Reallyeasy1>
@@ -43,6 +47,7 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 | [[Order Service]] | Configuration, API, order state machine, concurrency, outbox, expiry |
 | [[Credit Service]] | Configuration, wallet and ledger API, escrow rules, event consumer, idempotency |
 | [[Notification Service]] | Configuration, REST API, WebSocket protocol, event consumer, notification text |
+| [[Chat Service Design and Reliability Plan]] | PR #148 review and proposal: access rules, reliable sends, recovery, diagrams, AWS integration and a bounded D4 plan |
 | [[Mock Services]] | Historical: the starter-template mocks, replaced by PRs #91, #111, #112 |
 | [[Data Model]] | All five schemas with indexes and migrations |
 | [[Authentication and Roles]] | How login works, what each role can do, admin lifecycle |
