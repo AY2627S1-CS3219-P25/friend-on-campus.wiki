@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex (model: GPT-6), date: 2026-10-24
+Scope: Linked the proposed Chat Service Design and Reliability Plan under D4 planning at Reallyeasy1's request.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex, date: 2026-10-22
 Scope: Linked the proposed AWS Deployment and D4 Delivery Plan under D4 planning at Reallyeasy1's request.
 Author review: <to be completed by Reallyeasy1>
@@ -42,6 +46,7 @@ Author review: <to be completed by Reallyeasy1>
 **D4 planning**
 
 - [[AWS Deployment and D4 Delivery Plan]] (proposal; 2–3 week plan)
+- [[Chat Service Design and Reliability Plan]] (PR #148 review and proposal)
 
 **Milestone D2**
 - [[Milestone D2]] (root)
