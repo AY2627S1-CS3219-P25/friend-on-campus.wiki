@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Codex (model: GPT-6), date: 2026-10-24
-Scope: At Reallyeasy1's request, reorganized the main body around D4, moved post-D4 design material into Appendix A, and added a copyable Claude Code prompt for drafting D4 specifications only. Existing policies remain proposals; no application changes.
+Scope: At Reallyeasy1's request, reorganized the main body around D4, moved post-D4 design material into Appendix A, and prepared a specification prompt, subsequently removed from this page at the requester's direction and provided separately in chat. Existing policies remain proposals; no application changes.
 Author review: <to be completed by Reallyeasy1>
 
 Tool: Codex (model: GPT-6), date: 2026-10-24
@@ -15,7 +15,7 @@ Author review: <to be completed by Reallyeasy1>
 
 **Recommendation:** finish the existing Chat Service with reliable permission checks, message acknowledgements and history recovery. Keep one Chat instance, PostgreSQL and the existing WebSocket path. Use the Order Service's existing versioned response for authorization in the D4 release; do not make Chat completion depend on the full notification redesign.
 
-**D4 scope boundary:** the main body describes the current system and the proposed D4 work only. All post-D4 design options are collected in [Appendix A](#appendix-a--post-d4-options-not-release-requirements); they are not implementation tasks or D4 release gates. Section 12 contains the copyable Claude Code specification prompt. Publishing the proposal does not approve its policy changes, merge the PR, or establish test completion. The [AWS Deployment and D4 Delivery Plan](AWS-Deployment-and-D4-Delivery-Plan) remains the overall delivery plan.
+**D4 scope boundary:** the main body describes the current system and the proposed D4 work only. All post-D4 design options are collected in [Appendix A](#appendix-a--post-d4-options-not-release-requirements); they are not implementation tasks or D4 release gates. Publishing the proposal does not approve its policy changes, merge the PR, or establish test completion. The [AWS Deployment and D4 Delivery Plan](AWS-Deployment-and-D4-Delivery-Plan) remains the overall delivery plan.
 
 ## Reading guide
 
@@ -29,8 +29,7 @@ Author review: <to be completed by Reallyeasy1>
 | [7. Data and contracts](#7-data-and-contract-changes) | D4 schema and API changes |
 | [8. Security](#8-security-and-failure-behavior) and [9. AWS rollout](#9-aws-deployment-and-migration) | Bounds, failure handling and safe deployment |
 | [10. Verification](#10-verification-and-release-evidence) and [11. Delivery plan](#11-prioritized-improvements-and-delivery-plan) | Acceptance cases, capacity and release gates |
-| [12. Claude Code prompt](#12-claude-code-prompt--d4-specifications-only) | Copyable instructions to draft implementation-ready specifications |
-| [13. Sources](#13-source-index-and-review-bookkeeping) | Evidence and attribution |
+| [12. Sources](#12-source-index-and-review-bookkeeping) | Evidence and attribution |
 | [Appendix A — post-D4](#appendix-a--post-d4-options-not-release-requirements) | Deferred options for reference only; excluded from D4 specifications |
 
 ## 1. Evidence and scope
@@ -512,112 +511,7 @@ Keep implementation increments independently reviewable; avoid editing shared DT
 - The deployed and local fallback releases are identified; migrations, rollback and evidence are reproducible.
 - This page is updated to mark shipped behavior and remaining proposals; human author review and AI usage bookkeeping are completed without claiming an AI draft is a team-approved decision.
 
-## 12. Claude Code prompt — D4 specifications only
-
-Copy the block below into Claude Code from the project workspace. It requests a **local specification draft**, not application implementation or automatic publication. The unresolved choices in section 3.3 remain decisions for the human author; this prompt does not pre-approve them.
-
-```text
-Work in AY2627S1-CS3219-P25/friend-on-campus. Produce implementation-ready Chat Service
-specifications for D4 only. This is a documentation/specification task, not permission to
-implement application changes.
-
-Primary design:
-https://github.com/AY2627S1-CS3219-P25/friend-on-campus/wiki/Chat-Service-Design-and-Reliability-Plan
-
-1. Inspect before specifying
-Read AGENTS.md, CLAUDE.md, the design page's D4 main body, issue #56, PR #148 and its review
-threads, current main, and the AWS Deployment and D4 Delivery Plan. Record the actual commit
-SHAs and wiki revision you inspect. Compare the branch with current main; do not assume the
-wiki's pinned snapshots are still current. Verify exact source paths and existing tests.
-Never read or print .env files.
-
-I explicitly request proposed D4 specifications. Keep author-review fields pending and
-record source conflicts. This request does not approve every policy proposal in the wiki or
-authorize changing repository AI-policy files.
-
-2. Enforce the D4 boundary
-Specify only: authoritative participant/lifecycle checks; transactional access checks;
-stable message clientId and matching durable ACK; duplicate-safe retries and uncertain
-outcomes; complete paginated history and reconnect recovery; correct read-only/error UI;
-input/resource bounds; additive migrations; single-instance AWS integration; and acceptance
-evidence.
-
-Appendix A is reference only. Do not add its processed-event inbox, full event projection,
-new Order event family, live state-broadcast frame, latest-page API, assignment-private
-history, moderation tools, offline notifications, attachments, presence, read receipts or
-multiple replicas. Do not require the full notification PR #184 to complete Chat. WebSocket
-protocol v2 is separate from the deferred Order event v2 contract.
-
-3. Handle unresolved decisions explicitly
-Create a decision register for unassignment, administrator reads, new-courier access to
-earlier history, terminal-history membership, concurrent-operation timing and resource
-limits. For each, give the source conflict, proposed D4 default, affected
-requirements/contracts/tests and approval status. Do not silently pick a conflicting policy
-or label it approved. Draft independent sections now; mark dependent sections conditional
-and batch only essential questions at the end. Do not invent FAILED or another Order
-status/event absent from the authoritative contract.
-
-4. Deliver one Markdown specification
-Create Chat-Service-D4-Implementation-Specification.md in a local wiki checkout, ready for
-review but not published. Preserve existing work. Do not recreate the deleted repository
-docs/ hierarchy. Include:
-
-- Evidence baseline and scope: current behavior versus proposed changes, exact dependencies
-  and exclusions.
-- F8 traceability: stable CHAT-D4 requirement IDs, invariants and Given/When/Then acceptance
-  criteria mapped to issue #56.
-- Access/state specification: role-by-status matrix; authoritative lookup on every history
-  page/SEND; runtime validation, timeout/fail-closed behavior, monotonically applied Order
-  versions, and the stated in-flight authorization boundary.
-- Persistence specification: field types, nullability, constraints/indexes, ownership,
-  legacy-row handling, concurrent creation and precise transaction/pseudocode ordering.
-  Authorize access before returning an existing clientId; allow an authorized identical
-  retry after closure; require writable state only for a new insert. No network calls while
-  holding the Chat row lock. Chat locks do not make Order and Chat commits atomic.
-- REST/WebSocket contracts: complete request/response examples; runtime validation; HTTP
-  statuses and socket error/close semantics; ACK versus peer delivery; clientId scope,
-  normalization and mismatch behavior; history high-water mark/cursors; protocol
-  compatibility and old-tab refresh procedure. Resolve omitted details rather than merely
-  listing field names.
-- Frontend specification: pending/sent/rejected/uncertain states; preserve drafts; correlate
-  ACK/ERROR; reconnect/focus/timer recovery; REST coverage cursor separate from largest live
-  sequence; pagination cancellation; logout/account-switch isolation; stale-response
-  handling and access revocation.
-- Operational specification: D4 consumer remains advisory for permissions;
-  input/rate/backpressure bounds; safe logs/metrics; health/readiness, shutdown and
-  dependency failures. Preserve main's CDC setup and existing service boundaries.
-- Migration/release specification: additive schema changes, existing-volume bootstrap,
-  coordinated backend/frontend cutover, single Chat instance, AWS routing/heartbeat checks,
-  backup/restore and safe rollback. Describe procedures; do not execute them.
-- Verification matrix: unit, real PostgreSQL concurrency, broker, browser and cloud cases.
-  Include stale acceptance replay, unassignment, closure races, identical concurrent
-  retries, conflicting IDs, crash after commit before ACK, unrelated MESSAGE during a
-  pending send, 250-message recovery and invalid cursors. Give setup, expected observations,
-  existing test locations, proposed additions and evidence fields. Never claim planned tests
-  have passed.
-- File-impact table and small implementation increments: actual paths/symbols, required
-  changes, dependencies and acceptance gates. Use the existing planning target of about 10
-  build hours plus up to 4 verification hours; flag overruns and preserve other
-  deliverables. Do not expand scope to fill the calendar.
-
-Use compact Mermaid diagrams for permission flow, transaction/ACK behavior and reconnect
-recovery where they clarify the contracts. Keep names and semantics consistent with tables
-and examples. Include a failure matrix and a short list of unresolved release blockers.
-
-5. Validate and stop at specifications
-Check every F8 criterion, source link, cross-reference, example and diagram. Label inherited
-proposals, new clarifications, confirmed code facts and decisions awaiting human review.
-Maintain the required consolidated disclosure and ai/usage-log.md bookkeeping without
-claiming human sign-off.
-
-Do not edit application code, schemas, migration scripts, infrastructure or CI; install
-dependencies; run migrations; commit, push, merge, create PRs/issues or publish wiki
-changes. Specification examples and a file-impact plan are allowed. Finish with the local
-Markdown path, the D4 scope summary, essential policy questions and verification
-limitations. Stop before implementation.
-```
-
-## 13. Source index and review bookkeeping
+## 12. Source index and review bookkeeping
 
 **Repository sources** — immutable references describe the reviewed implementation, not necessarily the latest branch:
 
@@ -642,7 +536,7 @@ limitations. Stop before implementation.
 
 **Original AI usage record:** 24 October 2026; Codex (GPT-6); requester Reallyeasy1; wiki branch `master`. Prompt: inspect the Chat PR and wiki, create a detailed wiki design and recommend improvements; retry access. Scope: source inspection, proposed policies/contracts, seven diagrams, test matrix and capacity-bounded plan. Changed wiki pages: this page, Home and sidebar. No application code or deployment was changed. Human review is pending. The corresponding repository `ai/usage-log.md` entry is prepared locally for inclusion with the implementation work; this wiki record preserves disclosure with the published artifact.
 
-**D4 refactor record:** 24 October 2026; Codex (GPT-6); requested by Reallyeasy1. Main-body requirements and six diagrams now cover D4; future projection, scaling, notification and interface options are in Appendix A with its own diagram. Added section 12 as a copyable specification-only Claude Code prompt. Only this wiki page and local AI usage bookkeeping were edited; prior Home/sidebar links still point to this page. No policy approval, application implementation or test execution is claimed.
+**D4 refactor record:** 24 October 2026; Codex (GPT-6); requested by Reallyeasy1. Main-body requirements and six diagrams now cover D4; future projection, scaling, notification and interface options are in Appendix A with its own diagram. A temporary specification prompt was subsequently removed at the requester's direction and provided separately in chat; section 12 now contains sources and review bookkeeping. Only this wiki page and local AI usage bookkeeping were edited; prior Home/sidebar links still point to this page. No policy approval, application implementation or test execution is claimed.
 
 ## Appendix A — Post-D4 options, not release requirements
 
