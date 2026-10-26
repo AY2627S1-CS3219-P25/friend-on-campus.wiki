@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex (model: GPT-6), date: 2026-10-26
+Scope: Linked the issue #64 Automated Concurrency and Recovery Suite Design requested by Reallyeasy1.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex (model: GPT-6), date: 2026-10-24
 Scope: Linked the Chat Service Design and Reliability Plan requested by Reallyeasy1; marked it as a proposal grounded in PR #148.
 Author review: <to be completed by Reallyeasy1>
@@ -55,6 +59,7 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 | [[Deployment and Configuration]] | Containers, healthchecks, gateway routes, environment variables |
 | [[AWS Deployment and D4 Delivery Plan]] | Proposal: AWS architecture, bounded nice-to-haves, ownership and a 2–3 week D4 delivery plan |
 | [[Testing and Evidence]] | The three suites, how to run them, where results are recorded |
+| [[Automated Concurrency and Recovery Suite Design]] | Issue #64 proposal: 20-courier claim race, exact 100-attempt credit workload, failure recovery and evidence |
 | [[Milestone D2]] | Historical record of the Week 7 progress check; links to its runbook, demo script, question pages, diagrams, evidence, decisions and screenshots |
 | [[Milestone D3]] | The Week 10 progress check: integrated order and credit lifecycle demo script, consistency trade-offs, implementation evidence, acceptance run on main @ 1bcd842 |
 | [[D3 Screenshots]] | Every screen of the student app and admin portal on main @ 1bcd842 (2026-10-21), including the order lifecycle in the Tasks tab |
