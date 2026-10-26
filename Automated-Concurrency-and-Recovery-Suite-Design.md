@@ -96,9 +96,9 @@ sequenceDiagram
     C->>O: 20 overlapping accept requests
     O->>D: Competing OPEN/version updates
     D-->>O: One transition commits with outbox event
-    O-->>C: One 200; nineteen 409
+    O-->>C: One 200, nineteen 409
     H->>D: Read winner, version and outbox
-    D-->>H: One courier; v0 + 1; one accepted event
+    D-->>H: One courier, v0 + 1, one accepted event
 ```
 
 ### Pass conditions
@@ -199,13 +199,13 @@ sequenceDiagram
     Q->>C: Deliver event E
     C->>D: Commit marker, effect and required outbox
     D-->>C: Commit succeeds
-    C-->>T: IPC committed; pause before ACK
+    C-->>T: IPC committed, pause before ACK
     T->>C: Kill worker
-    Note over Q,D: Committed effect survives; delivery remains unacknowledged
+    Note over Q,D: Committed effect survives, delivery remains unacknowledged
     T->>C: Start replacement worker
     Q->>C: Redeliver the same E
     C->>D: Check event identity and fingerprint
-    D-->>C: Already processed; no second effect
+    D-->>C: Already processed, no second effect
     C-->>Q: ACK
     T->>D: Assert one effect and unchanged balances
 ```
