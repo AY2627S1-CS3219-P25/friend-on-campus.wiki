@@ -1,6 +1,10 @@
 <!--
 AI Assistance Disclosure:
 Tool: Codex (model: GPT-6), date: 2026-10-26
+Scope: Linked the requested simulated UAT handoff and its scenario, setup and findings pages.
+Author review: <to be completed by Reallyeasy1>
+
+Tool: Codex (model: GPT-6), date: 2026-10-26
 Scope: Linked the issue #64 Automated Concurrency and Recovery Suite Design under D4 planning.
 Author review: <to be completed by Reallyeasy1>
 
@@ -52,6 +56,10 @@ Author review: <to be completed by Reallyeasy1>
 - [[AWS Deployment and D4 Delivery Plan]] (proposal; 2–3 week plan)
 - [[Chat Service Design and Reliability Plan]] (PR #148 review and proposal)
 - [[Automated Concurrency and Recovery Suite Design]] (issue #64 proposal)
+- [[Simulated UAT Plan and Claude Code Handoff]] (execution assignment and evidence)
+  - [[Simulated UAT Test Scenarios]] (56 cases)
+  - [[Simulated UAT Environment and Evidence]]
+  - [[Simulated UAT Findings and Follow up]]
 
 **Milestone D2**
 - [[Milestone D2]] (root)
