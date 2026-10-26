@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex (model: GPT-6), date: 2026-10-26
+Scope: Linked the issue #64 Automated Concurrency and Recovery Suite Design under D4 planning.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex (model: GPT-6), date: 2026-10-24
 Scope: Linked the proposed Chat Service Design and Reliability Plan under D4 planning at Reallyeasy1's request.
 Author review: <to be completed by Reallyeasy1>
@@ -47,6 +51,7 @@ Author review: <to be completed by Reallyeasy1>
 
 - [[AWS Deployment and D4 Delivery Plan]] (proposal; 2–3 week plan)
 - [[Chat Service Design and Reliability Plan]] (PR #148 review and proposal)
+- [[Automated Concurrency and Recovery Suite Design]] (issue #64 proposal)
 
 **Milestone D2**
 - [[Milestone D2]] (root)
