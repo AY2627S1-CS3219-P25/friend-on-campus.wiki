@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex (model: GPT-6), date: 2026-11-08
+Scope: Linked three current-implementation proposals for asynchronous recovery, system testing evidence, and centralised logging, monitoring and alerts.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex (model: GPT-6), date: 2026-11-01
 Scope: Linked the issue #51 Graceful Degradation and Data Durability Design.
 Author review: <to be completed by Reallyeasy1>
@@ -67,6 +71,9 @@ Team: Reallyeasy1, ngkhengyang, jagdeepsh, yanhwee, huangjiaxi1111.
 | [[Deployment and Configuration]] | Containers, healthchecks, gateway routes, environment variables |
 | [[AWS Deployment and D4 Delivery Plan]] | Proposal: AWS architecture, bounded nice-to-haves, ownership and a 2–3 week D4 delivery plan |
 | [[Testing and Evidence]] | The three suites, how to run them, where results are recorded |
+| [[Failed Asynchronous Message Recovery Design]] | Current K3s proposal: retry classification, safe DLQ inspection and replay, Saga recovery and evidence |
+| [[Automated System Testing and Evidence Design]] | Current test coverage, end-to-end and concurrency checks, load/stress profiles and reproducible evidence |
+| [[Centralised Logging Health Monitoring and Alerts Design]] | Current K3s proposal: central logs, health signals, dashboards, automated alerts and incident runbooks |
 | [[Automated Concurrency and Recovery Suite Design]] | Issue #64 proposal: 20-courier claim race, exact 100-attempt credit workload, failure recovery and evidence |
 | [[Graceful Degradation and Data Durability Design]] | Issue #51 proposal: optional-service isolation, committed-data retention, failure drills and a bounded D4 plan |
 | [[Simulated UAT Plan and Claude Code Handoff]] | UAT-only Claude assignment: 56 scenarios, isolated runbook, evidence rules and source-based findings |
