@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex (model: GPT-6), date: 2026-11-08
+Scope: Linked three current-implementation proposals for asynchronous recovery, system testing evidence, and centralised logging, monitoring and alerts.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex (model: GPT-6), date: 2026-11-01
 Scope: Linked the issue #51 Graceful Degradation and Data Durability Design.
 Author review: <to be completed by Reallyeasy1>
@@ -54,6 +58,12 @@ Author review: <to be completed by Reallyeasy1>
 **Operations**
 - [[Deployment and Configuration]]
 - [[Testing and Evidence]]
+
+**Reliability and observability designs**
+
+- [[Failed Asynchronous Message Recovery Design]]
+- [[Automated System Testing and Evidence Design]]
+- [[Centralised Logging Health Monitoring and Alerts Design]]
 
 **D4 planning**
 
