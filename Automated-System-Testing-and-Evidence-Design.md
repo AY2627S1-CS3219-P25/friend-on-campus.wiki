@@ -1,6 +1,10 @@
 <!--
 AI Assistance Disclosure:
 Tool: Codex (model: GPT-6), date: 2026-11-08
+Scope: Make k6 the explicit API load/stress tool; define bounded profiles, existing-script repairs, manual CI execution and performance evidence while retaining browser and financial-correctness harnesses.
+Author review: <to be completed by Reallyeasy1>
+
+Tool: Codex (model: GPT-6), date: 2026-11-08
 Scope: Repository-grounded design for system, concurrency, performance and recovery testing; no tests executed and no results claimed.
 Author review: <to be completed by Reallyeasy1>
 -->
@@ -11,11 +15,16 @@ Author review: <to be completed by Reallyeasy1>
 
 The goal is to demonstrate that a student can finish a real errand, concurrent users cannot corrupt its ownership or credits, and failures recover without duplicate effects. Performance evidence must also show the actual workload, environment and measured limits. A green unit-test job or a dashboard screenshot alone proves none of those things.
 
+**Load-testing decision: use k6.** Extend the existing scripts in `tests/k6/` for API smoke, requirement-load and bounded stress tests. Keep Playwright for browser journeys and the Node harness for financial/concurrency assertions. Running k6 does not require deploying Grafana or Prometheus.
+
 This design extends the current Node test runner, Playwright, k6, Docker Compose and GitHub Actions setup. Cloud validation targets the existing **ALB → Traefik → NGINX gateway → services on K3s/EC2** deployment. It requires no ECS migration, new test framework or new production database.
+
+
+**k6 refresh:** `tests/k6/`, package scripts and CI were rechecked against [`main` at `d49e883`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/d49e8832d1dd1b96f36c599867e645500aa3c06d) on 8 November 2026 and are unchanged from the original audit. Other coverage descriptions retain their pinned baseline; later frontend changes have not been revalidated by this update. No load tests were executed.
 
 Related pages: [Testing and Evidence](Testing-and-Evidence), [Automated Concurrency and Recovery Suite Design](Automated-Concurrency-and-Recovery-Suite-Design), [Failed Asynchronous Message Recovery Design](Failed-Asynchronous-Message-Recovery-Design), and [Centralised Logging, Health Monitoring and Alerts Design](Centralised-Logging-Health-Monitoring-and-Alerts-Design). The existing concurrency page remains the detailed specification for issue [#64](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/64); this page connects that suite to browser tests, performance tests, CI and evidence collection.
 
-**Quick navigation:** [Existing coverage](#1-what-exists-now) · [User journeys](#4-required-user-journeys) · [Concurrency](#5-concurrency-and-financial-correctness) · [Load and stress](#6-performance-acceptance-and-workload-profiles) · [Evidence bundle](#8-evidence-bundle-and-passfail-contract) · [Implementation tasks](#9-delivery-plan-issues-first-then-bounded-implementation)
+**Quick navigation:** [Existing coverage](#1-what-exists-now) · [User journeys](#4-required-user-journeys) · [Concurrency](#5-concurrency-and-financial-correctness) · [k6 load testing](#6-performance-acceptance-and-workload-profiles) · [Evidence bundle](#8-evidence-bundle-and-passfail-contract) · [Implementation tasks](#9-delivery-plan-issues-first-then-bounded-implementation)
 
 ## 1. What exists now
 
@@ -29,8 +38,8 @@ The source links below are pinned to the inspected commit. Older wiki result cou
 | [Chromium UAT](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/uat/uat-d2-ui.mjs) | Admin/student desktop and mobile flows; post, accept, unassign, pickup, deliver, complete and cancel | Some notification checks inject events directly; screenshots do not replace persisted financial assertions |
 | [Realtime UAT](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/uat/uat-realtime.mjs) | Four browser contexts; two-courier race; live notifications/chat; concurrent messages; offline/reconnect; terminal read-only chat | Optional chat restart is a Docker container restart, disabled by default; it is not Kubernetes failover evidence |
 | [Order messaging tests](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/order-service/test/reservation.messaging.test.ts) | Real PostgreSQL/RabbitMQ and Credit CDC; reservation and recovery cases | Order outbox is manually pumped in this suite: a hybrid integration test, not a full production CDC path |
-| [k6 discovery](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/tests/k6/discovery-load.js) | Two-minute staged read workload, peak 150 virtual users; order/supplier queries; latency thresholds | Does not assert HPA/node scaling, representative dataset, achieved request concurrency or sustained issue-specific targets |
-| [k6 claim race](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/tests/k6/order-claim-race.js) | Twenty one-shot requests, thresholds for one `200` and nineteen `409` responses | Reuses one courier token; may claim an existing open order; no financial reconciliation or isolated fixture cleanup |
+| [k6 discovery](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/d49e8832d1dd1b96f36c599867e645500aa3c06d/tests/k6/discovery-load.js) | Two-minute staged read workload, peak 150 virtual users; order/supplier queries; latency thresholds | Does not assert HPA/node scaling, representative dataset, achieved request concurrency or sustained issue-specific targets |
+| [k6 claim race](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/d49e8832d1dd1b96f36c599867e645500aa3c06d/tests/k6/order-claim-race.js) | Twenty one-shot requests, thresholds for one `200` and nineteen `409` responses | Reuses one courier token; may claim an existing open order; no financial reconciliation or isolated fixture cleanup |
 
 ### Current CI coverage
 
@@ -157,6 +166,19 @@ Do not add `totalEarnedCredits` to supply; it is cumulative earnings. Do not cou
 
 ## 6. Performance acceptance and workload profiles
 
+### What k6 will do
+
+k6 runs JavaScript test scripts that simulate API clients, measure response times and fail when specified thresholds are missed. For this project, the division is:
+
+| Tool | Responsibility |
+|---|---|
+| **k6** | Generate HTTP load; check responses; measure latency, error rate and achieved traffic. |
+| **Playwright** | Verify what a student sees and does in the browser. |
+| **Node correctness harness** | Coordinate C20/W100, reconcile wallets/orders and verify recovery effects. |
+| **CloudWatch** | Explain server behaviour during the run: CPU, replicas, queues, disk and errors. |
+
+**D4 sequence:** repair existing scripts → smoke test → requirement-load test → evidence report. Run bounded stress only after the normal workload works. Optional soak/capacity campaigns must not delay required evidence. k6 does not automatically validate database balances, detect Kubernetes scaling or replace the recovery harness.
+
 ### Existing project requirements
 
 These limits come from the linked GitHub issues, not newly invented course requirements. Preserve each population and measurement boundary; a blended average cannot demonstrate them.
@@ -175,39 +197,52 @@ Credit has no public reserve/settle/refund HTTP mutation API. For #44, instrumen
 
 For Order creation, report the HTTP `202` latency and `PENDING` → `OPEN` duration independently. Do not use only the former to claim the reservation completed within 500 ms.
 
-### Proposed bounded profiles
+### k6 profiles to implement
 
-The durations, stress ceiling and recovery bounds below are **planning defaults**, not measured capacity or extra grading requirements. Service-specific acceptance limits above remain controlling.
+These are **proposed profiles**, not options already supported by the scripts. Keep durations and VU counts configurable within hard limits. A **VU** is a virtual client; an **iteration** is one execution of its scenario.
 
-| Profile | Proposed execution | Verdict and purpose |
+| Profile | k6 executor and starting settings | What it proves |
 |---|---|---|
-| Smoke | 1–5 clients, 1 minute | Correct responses and complete fixtures before spending time on load |
-| Requirement load | 1-minute warm-up; 5-minute steady period at the relevant 50/100 concurrency; 1-minute cooldown | Each endpoint/operation meets its linked issue threshold; zero financial invariant violations |
-| C20/W100 | Exact manifests described above, fresh fixtures per run | All attempts accounted for and exact persisted-state invariants satisfied |
-| Stress | Separate isolated run; step beyond the measured passing baseline in 25-client increments, 2 minutes per step; initial ceiling 150 clients or 10 minutes | Find saturation and recovery; threshold breach is recorded evidence of a limit, never a passing normal-load result |
-| Short soak | 30 minutes at a proven sustainable level, initially 25 clients | No unbounded backlog, connection or memory growth; no invariant violation; compare first/last steady windows |
-| Recovery under load | One named interruption under 5–10 clients, then restore | Correct post-recovery state and recorded convergence deadline; availability during the intentional fault is reported separately |
+| Smoke | `constant-vus`; 1–5 VUs for 1 minute | Accounts, data, routes and response checks work. |
+| Requirement load | `constant-vus`; 50 or 100 active clients as applicable; exclude 1 minute of warm-up, measure 5 minutes at fixed VUs, then stop new iterations and allow up to 1 minute to drain | Per-operation thresholds under the **observed** concurrency. |
+| Bounded stress | `ramping-vus`; increase beyond the passing baseline by 25 VUs, hold each step for 2 minutes; stop at 150 VUs or 10 minutes | Where latency/errors/backlog become unacceptable, and whether the system recovers. |
+| Short soak, optional | `constant-vus`; initially 25 VUs for 30 minutes, after proving that level sustainable | Whether memory, connections or backlog keep growing. |
+| Recovery under load | 5–10 VUs while the separate recovery harness injects one controlled fault | Availability during the fault and correct convergence after restoration. |
 
-Run load generation outside the measured application node. Capture its CPU and resource limits too. A virtual user can be sleeping or waiting; **100 VUs is not proof of 100 in-flight requests or 100 requests/second**. Instrument observed in-flight concurrency. Use fixed-concurrency workers for requirement checks and, if needed later, arrival-rate scenarios for capacity characterization. Report offered and achieved rate and dropped iterations. [k6 workload model documentation](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/)
+C20/W100 stay in their dedicated correctness harness. Starting twenty k6 VUs does not establish C20's shared dispatch barrier or distinct-courier requirement.
 
-Report p50/p95/p99, counts, actual throughput, timeouts and unexpected status codes per operation and measurement window. Keep warm-up separate. Preserve the full failed run, including setup/cleanup errors. Do not pool fast health checks with business operations or discard slow failures from the latency population.
+**100 VUs does not mean 100 in-flight requests or 100 requests per second.** The current discovery script sleeps between sequential requests. Measure actual in-flight work at the intended service boundary and record achieved requests/second. A run that misses the required concurrency is incomplete evidence, even if latency passes. Fixed-VU throughput can fall when responses slow; later arrival-rate scenarios can measure a specified offered rate. An arrival rate specifies **iterations**, not requests—an iteration may make several requests. Report dropped iterations if that model is used. [Constant VUs](https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-vus/) · [Open versus closed models](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/)
 
-Expected `409` conflicts belong to the correctness-race population. Normal valid-request load should use independent eligible fixtures so accidental contention does not hide errors. Configure expected status handling only within the explicit race scenario; never globally treat every `409` as success.
+### Keep workloads separate and measurable
 
-Stop stress early on an invariant violation, repeated OOM/restarts, low disk headroom, unexpected DLQ growth or loss of control of the load generator. Initial proposed infrastructure guardrails are less than 20% free data disk or more than 5% unexpected errors for 30 seconds. Record the stopping reason and retain the partial data. These are safety cutoffs, not a relaxation of the normal <1% error requirement.
+1. **Prepare fixtures before measurement.** Use run-owned accounts, suppliers and errands; verify login, wallet grants and `OPEN` state. Seed 500 active Supplier records for the applicable requirements. Keep credentials outside scripts/artifacts. Plan token renewal for longer runs; authentication failures must not silently replace the intended workload.
+2. **Test each operation separately first.** Reuse `discovery-load.js` for Order reads and Supplier queries. Add proposed `credit-balance-load.js` and `order-lifecycle-load.js` only for the missing HTTP workloads. Give write iterations independent, valid fixtures so they do not accidentally fight over one errand. Record the operation mix before claiming a mixed-user result.
+3. **Tag the measurement window and operation.** Use bounded tags such as `operation=order_feed`, `phase=steady` and the scenario name. Exclude setup, warm-up, cooldown and asynchronous polling from the primary endpoint's statistics. Give every measured operation enough samples and preserve unsuccessful requests in its result population.
+4. **Use real pass/fail thresholds.** Attach the issue's latency limit and applicable error limit to each operation's steady-state metrics. Add a response-correctness threshold: a fast `200` with the wrong body is not success. A custom failure rate must receive one true/false observation per relevant request. Checks alone do not fail a k6 run; thresholds do. Empty workloads, failed setup and missing mandatory metrics must fail the wrapper too. [k6 thresholds](https://grafana.com/docs/k6/latest/using-k6/thresholds/)
+5. **Verify business completion separately.** Record HTTP `202` time and eventual `OPEN` time independently; bound and label polling overhead. Reconcile the run's persisted order/credit effects after traffic settles. Use the existing Node harness for Credit consumer timings and invariants; do not invent an HTTP credit-mutation endpoint or add an AMQP extension for D4.
 
-### Repair the existing k6 scripts before using them as final evidence
+Gateway measurements include the network and routing path. They do not isolate Credit's service-only timing: correlate server-side timings for service-boundary requirements. Expected `409` conflicts are valid only in the explicit claim-race population; normal valid-write load must count unexpected conflicts as errors.
 
-| Current gap | Smallest correction |
+### Fix the existing scripts first
+
+| Current limitation | Required change |
 |---|---|
-| Claim race shares one courier and chooses existing feed data | Pre-create twenty distinct couriers and one run-owned open order; record dispatch times and persisted outcome; use the C20 harness for the exact issue requirement |
-| Setup can continue after failed login or opening timeout | Abort with a clear failed prerequisite and nonzero exit |
-| Discovery custom failure metric records only failed requests | Record one boolean success/failure sample per relevant request, with an explicit threshold and denominator |
-| Current discovery mixes endpoint populations and lacks Supplier latency acceptance | Tag endpoints and attach their own thresholds and dataset counts |
-| Existing scenario comments promise HPA scaling | Replace assertions of achieved scaling with actual timestamped pod/node observations in the run report |
-| Status checks are mistaken for the whole verdict | Add thresholds or explicit assertions that fail the process; include invariant results and skipped/blocked status |
+| Discovery is a two-minute ramp peaking at 150 VUs, with sleeps | Add explicit smoke/load/stress profiles and a separately measured steady period; do not claim it already demonstrates sustained concurrency. |
+| Login can return a null token; claim setup can continue without an open order | Abort failed prerequisites with a nonzero result; require run-owned fixtures and safe credential injection. |
+| Discovery's custom failure rate records failures only | Add a sample for every request or remove it in favour of correctly scoped built-in metrics. |
+| Global p95 <800 ms and error <1% obscure operation-specific criteria | Tag and threshold each required population; add the missing Supplier latency threshold. |
+| Claim script reuses one courier and may claim shared feed data | Keep it out of shared-demo runs; use the C20 harness for twenty distinct couriers, dispatch timing and persisted assertions. |
+| Neither script supplies the full evidence bundle | Add summary/time-series output, workload validation and a separate reconciliation/report step. |
 
-The current discovery script already has global p95 <800 ms and error <1% thresholds; those are script settings, not substitutes for the issue-specific workloads above. k6 checks require a threshold to affect overall success. [k6 checks](https://grafana.com/docs/k6/latest/using-k6/checks/) · [thresholds](https://grafana.com/docs/k6/latest/using-k6/thresholds/)
+Pin the k6 binary/container version in the execution workflow and record it in each run. Existing files are starting points; new filenames/profile selectors are proposed work, not runnable commands today.
+
+### Run safely and keep useful results
+
+Run k6 **outside the measured application node**, on a separate runner with recorded CPU/memory limits. Allowlist the target, run one test at a time and enforce VU/duration limits. Mutations require isolated fixtures; broker/node faults require disposable infrastructure. Monitoring data and load-generator health must be available before stress starts.
+
+Stop on financial-invariant violations, repeated OOM/restarts, unexpected DLQ growth, less than 20% free data disk, loss of generator control, or more than 5% unexpected errors for 30 seconds. These are proposed stop conditions, not relaxed acceptance limits. The wrapper/operator must observe infrastructure guardrails; an HTTP threshold cannot see disk pressure by itself. Record the stopping reason and partial evidence. A stress run crossing a limit describes saturation; it is not a passing requirement-load result.
+
+Capture p50/p95/p99, request counts, throughput, errors/timeouts, observed concurrency and workload settings per operation. Preserve failed runs. Use `handleSummary()` to write `k6-summary.json` and readable console output, with a pinned summary format. Enable granular JSON output for bounded evidence runs so phases and stress steps can be analysed; summaries alone lose that timeline. Record tags with route templates, remove raw URL/query and entity identifiers from metric tags, and never enable credential-bearing HTTP debug dumps. [Custom summary](https://grafana.com/docs/k6/latest/results-output/end-of-test/custom-summary/) · [JSON output](https://grafana.com/docs/k6/latest/results-output/real-time/json/)
 
 ### Scaling evidence on the existing AWS architecture
 
@@ -228,7 +263,9 @@ Keep current required PR checks. Add deterministic scenarios to existing categor
 | Explicit performance run | Bounded k6 requirement profiles against an identified environment; one run at a time; always upload artifacts |
 | Explicit destructive run | Isolated recovery/stress only; recorded target, maximum runtime and guaranteed teardown |
 
-An additional manual performance workflow is **proposed and not present at the inspected commit**. Do not add expensive shared-cloud stress tests to every PR. Required deterministic tests must fail when prerequisites are unavailable; optional fault drills must display `NOT RUN` or `SKIPPED`, not inflate the pass count. Realtime UAT currently stores `skipped` separately but its printed total includes skipped cases; the consolidated report must correct that presentation.
+Add a **manual `workflow_dispatch` k6 workflow**, proposed at `.github/workflows/performance.yml`. Give it allowlisted target/profile inputs, a timeout and a per-environment concurrency lock that does not cancel an active run. Use a pinned k6 version; run preflight/fixtures → k6 → reconciliation/report → cleanup. Preserve a nonzero verdict from any required stage and upload available artifacts even after failure. Do not use `continue-on-error` to hide missed thresholds. The load generator must have a verified network path to the selected target; `localhost` on a separate runner is not the deployed gateway.
+
+This workflow is **not present at the inspected commit**. Do not add expensive shared-cloud stress tests to every PR. Required deterministic tests must fail when prerequisites are unavailable; optional fault drills must display `NOT RUN` or `SKIPPED`, not inflate the pass count. Realtime UAT currently stores `skipped` separately but its printed total includes skipped cases; the consolidated report must correct that presentation.
 
 ### Commands that already exist
 
@@ -266,7 +303,8 @@ Every assessed run needs machine-readable output and a short human explanation. 
 | `results.json` | Per-case PASS/FAIL/BLOCKED/SKIPPED; expected/observed values; start/end and exit status |
 | `attempts.jsonl` | Every logical operation and attempt, monotonic duration, safe correlation IDs, expected/actual outcome |
 | `invariants.json` | Run-scoped before/after snapshots and reconciliation assertions; no credential data |
-| `performance.json` | Per-endpoint counts and distributions, offered/achieved load, real concurrency, thresholds and dropped work |
+| `performance.json` | Normalised per-operation verdicts, counts/distributions, achieved load, observed concurrency and thresholds; derived from the recorded run, not a fabricated template |
+| `k6-summary.json`, `k6-metrics.json.gz` | Native k6 summary plus bounded time-series output, including phase/scenario tags; schema tied to recorded k6 version |
 | `timeline.jsonl` | Fault/restoration times, consumer/CDC readiness, retries/DLQ and pod/node observations |
 | `screenshots/` and logs | Relevant UI states and redacted service/CI logs; traces on failure if implemented |
 | `summary.md` | What passed, failed or was not exercised; reproducible command; deviations; issue/PR links |
@@ -305,7 +343,7 @@ Link the exact Actions run and artifact to the matching GitHub issue. Include co
 | T1 Harness and report consistency | Reuse relevant CI/testing issue; create a scoped task only if absent | Local/CI realtime coverage is explicit; setup failure fails; skip counts are honest; manifests/artifacts collected |
 | T2 Real-CDC lifecycle and realtime evidence | Link existing lifecycle/chat/notification issues | E1–E5 run from real business actions with persisted financial assertions; injected cases labeled |
 | T3 Concurrency and recovery | [#64](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/64) and its existing implementation tasks | C20/W100/R1–R5 produce their required evidence; no replacement with the one-token k6 race |
-| T4 Correct and execute performance harness | [#43](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/43), [#44](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/44), [#45](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/45), [#74](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/74), [#36](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/36), [#29](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/29), [#33](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/33) | Isolated fixtures and exact boundaries; per-requirement report including failed limits |
+| T4 k6 load profiles and manual CI | [#43](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/43), [#44](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/44), [#45](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/45), [#74](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/74), [#36](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/36), [#29](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/29), [#33](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/33) | Existing scripts repaired; bounded profiles/manual workflow; per-operation thresholds, isolated fixtures, reconciliation and k6 evidence including failures |
 | T5 Evidence and operational drill | Link recovery/monitoring tasks and final regression [#66](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/66) | A bounded failure produces dashboard/log evidence, recovery assertions and a linked run summary |
 
 The current issue metadata sets **11 November 2026 at 10:00 SGT** as the assessed implementation/evidence cutoff, earlier than the 13 November sprint end. A fresh two-to-three-week implementation is not available on 8 November. The practical order is:
@@ -330,11 +368,11 @@ This schedule is an ordering plan, not a promise that every outstanding issue ca
 
 | Work while writing this page | Status |
 |---|---|
-| Repository instructions, current scripts, CI and relevant Credit implementation inspected | Completed at the pinned baseline |
+| Repository instructions, scripts, CI and relevant Credit implementation inspected | Original audit at `7f10ecc`; k6/package/CI rechecked at `d49e883` and unchanged |
 | Existing wiki concurrency/recovery design and testing catalogue compared | Completed; historical results not reused as current evidence |
 | Linked NFR issue criteria inspected | Completed |
 | Unit/integration/system/performance tests executed for this page | **Not run** |
 | Live AWS access, stress/fault injection, capacity measurement | **Not performed** |
 | Implementation or GitHub issue creation | **Not performed** |
 
-Additional pinned sources: [package scripts](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/package.json), [Compose isolation](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/docker-compose.test.yml), [matrix validator](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/ci/validate-test-matrix.mjs), [Credit event handler](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/events.ts), [Credit transaction service](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/service.ts), [Credit store](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/store.ts), [API E2E process harness](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/test-d2-e2e.ts), [k6 notes](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/tests/k6/README.md).
+Additional pinned sources: [package scripts](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/package.json), [Compose isolation](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/docker-compose.test.yml), [matrix validator](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/ci/validate-test-matrix.mjs), [Credit event handler](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/events.ts), [Credit transaction service](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/service.ts), [Credit store](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/store.ts), [API E2E process harness](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/test-d2-e2e.ts), [k6 notes](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/d49e8832d1dd1b96f36c599867e645500aa3c06d/tests/k6/README.md).
