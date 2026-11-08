@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Codex (model: GPT-6), date: 2026-11-09
+Scope: Link the RabbitMQ cross-replica Chat and Notification delivery explanation.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex (model: GPT-6), date: 2026-11-08
 Scope: Linked three current-implementation proposals for asynchronous recovery, system testing evidence, and centralised logging, monitoring and alerts.
 Author review: <to be completed by Reallyeasy1>
@@ -61,6 +65,7 @@ Author review: <to be completed by Reallyeasy1>
 
 **Reliability and observability designs**
 
+- [RabbitMQ Cross-Replica Chat and Notification Delivery](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/wiki/RabbitMQ-Cross%E2%80%90Replica-Chat-and-Notification-Delivery)
 - [[Failed Asynchronous Message Recovery Design]]
 - [[Automated System Testing and Evidence Design]]
 - [[Centralised Logging Health Monitoring and Alerts Design]]
