@@ -7,6 +7,10 @@ Author review: <to be completed by Reallyeasy1>
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-11-09
 Scope: Updated the status, failure table, integration list, evidence, topology and implementation map to the implementation built on main fbd4f7e (issues #239 to #242), with the commands and results observed on 9 November 2026.
 Author review: <to be completed by Reallyeasy1>
+
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-11-09
+Scope: Second update the same day: ECS only (no Kubernetes), the behaviour after the pull request #246 review fixes and CI fix, the facts about retries and dead letters with the decision left open for the author, and refreshed evidence.
+Author review: <to be completed by Reallyeasy1>
 -->
 
 ## What this solves
@@ -26,8 +30,8 @@ The solution has three parts:
 > | Stage | State |
 > |---|---|
 > | Local implementation | Complete for the four issues; results in section 8 |
-> | Published code | [Pull request #246](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/246), open and unmerged: commit `3200f03` plus a merge of `main` at `bdc1d19` |
-> | CI verification | [CI run 42565190325](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/actions/runs/42565190325) on head `a7a2201` succeeded on 9 November 2026: 28 checks passed; the optional Claude Code review check was skipped |
+> | Published code | [Pull request #246](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/246), open and unmerged: feature commit `3200f03`, a merge of `main` at `bdc1d19`, review fixes `2477153` and a follow-up fix `da3b89c` |
+> | CI verification | [CI run 42576009363](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/actions/runs/42576009363) on head `da3b89c` succeeded on 9 November 2026: 28 checks passed; the Claude Code review check is switched off and was skipped. The run before it, on `2477153`, failed its acceptance job (notification checks N3 to N6 and N8); `da3b89c` is the fix |
 > | Deployment | **None.** Not deployed to any environment |
 
 **Read first:** sections 1–6 explain the behaviour. Deployment, evidence and implementation details follow.
@@ -54,7 +58,7 @@ flowchart TB
 
 **No extra relay service is deployed.** A small background loop runs inside each Chat/Notification replica. The replicas share their service's database and broker exchange, but never share in-memory socket objects.
 
-The load balancer and gateway establish a client's connection to one replica. RabbitMQ then lets the other replicas notify that connection's owner. A gateway, ECS Service Connect or a Kubernetes Service does not forward events through another process's WebSocket map. Sticky sessions alone do not solve this: Alice and Bob can still land on different replicas.
+The load balancer and gateway establish a client's connection to one replica. RabbitMQ then lets the other replicas notify that connection's owner. A gateway or ECS Service Connect does not forward events through another process's WebSocket map. Sticky sessions alone do not solve this: Alice and Bob can still land on different replicas.
 
 ## 2. Why every replica needs its own queue
 
@@ -129,6 +133,8 @@ Only the business-event processing path creates the inbox record. The realtime s
 
 Subscribers fetch current data rather than replay an old serialized notification. This avoids unnecessarily restoring an obsolete `readAt` or order-status snapshot. A stale event may still belong in history, but it must not produce a new toast. Already-read notifications also do not generate a delayed toast.
 
+The stale flag is decided when the event commits, so it cannot know what happens while the intent waits to be published. The subscriber therefore also checks the order's current state when it re-reads the row: a notification that asks for a delivery review is not pushed once the order is no longer `DELIVERED` (the same rule the inbox uses for its "action needed" view). A newer order version alone does not hold a notification back: accepted, picked up and delivered notices that commit in quick succession are each pushed. In every case the recipient still receives the inbox refresh hint, and the row stays in history.
+
 Marking one notification—or the whole inbox—as read writes an `INBOX_CHANGED` signal transactionally. That signal reaches the user's other connected devices even when their sockets belong to another replica. The browser refreshes the inbox and unread count from REST; it does not calculate correctness by incrementing a counter for every frame.
 
 ## 5. What the transactional outbox does
@@ -161,7 +167,8 @@ If RabbitMQ accepted the event but the relay died before deleting the outbox row
 | Client is offline | No durable queue is reserved for that browser | Existing REST APIs return missed persisted data after reconnect. |
 | Replica loses only its realtime subscriber connection | Its temporary queue can disappear. Existing sockets are closed with code 1012 and new sockets are refused with code 1013 until the subscriber is ready again; `/ready` reports not ready | The subscriber declares a fresh queue under a new name; clients reconnect after their backoff and reconcile from REST. |
 | Same signal arrives twice | Replica/browser caches suppress recent duplicate effects | Persisted rows remain unique; message and notification lists merge by ID. |
-| Delivery handler stalls on a database read | Bound the attempt and cancel it on timeout or lost subscription | A late read must not push after cancellation; reconnection is not blocked indefinitely. |
+| Delivery handler stalls on a database read | Each attempt is abandoned at its five-second deadline, or at once when the subscriber closes, even though the read itself cannot be interrupted. An attempt that returns after its deadline is not counted as handled, so the signal's id is not remembered as done | A late read does not push after cancellation. After three attempts the hint is dropped and clients reconcile from REST. |
+| A client sends a malformed WebSocket frame | Every socket has an error listener from the moment it connects, including one being refused with 1013 | The socket is closed; the replica keeps running. |
 | A queue fills up or a signal expires | A live hint can be discarded | REST reconciliation repairs persisted state. |
 
 This is **durable storage plus retryable publication and best-effort live push**, not end-to-end exactly-once delivery. Broker outages can interrupt user sends; the promise is preservation of already committed data, not uninterrupted availability.
@@ -183,14 +190,27 @@ stateDiagram-v2
 
 The browser already refreshes on reconnect and uses periodic/focus reconciliation. Message/notification ID merging prevents repeated list entries. New bounded caches suppress notification callbacks and moderation notices across socket reconnects; they are not permanent delivery receipts and reset on logout/page reload.
 
-## 7. How this fits ECS, Kubernetes and local development
+### Retries and dead letters: what exists today
 
-The core design needs multiple service processes, PostgreSQL and RabbitMQ. It does **not** depend on Kubernetes.
+A dead-letter queue is a place where a message is parked after it could not be processed, so it stops being retried but is not lost and can be inspected or replayed. Three different paths in this design could have one. Only the first does.
+
+| Path | What happens to a failure today | Dead-letter handling |
+|---|---|---|
+| Business events on the shared work queues (`notification-service.events`, `chat-service.events`) | Bounded retries, then the message moves to that service's dead-letter queue | Exists and is unchanged by this work; see [Failed Asynchronous Message Recovery Design](Failed-Asynchronous-Message-Recovery-Design) |
+| Realtime signals on a replica queue | Three handler attempts, then the signal is acknowledged and dropped with a `realtime_signal_dropped` log line. A signal can also expire after 60 seconds or be pushed out when the queue holds 10,000 | None. The queues are exclusive to one replica and disappear with it; the signal carries identifiers only and the row it points to stays in PostgreSQL |
+| Outbox rows waiting to be published | A failed publication releases the row and it is retried about every second, with no limit and no maximum age. The row's `attempts` column is incremented but nothing reads it. A row is deleted only after RabbitMQ confirms it | None. A row that can never be published (for example a payload larger than the broker accepts) is retried indefinitely; other rows are not blocked by it |
+
+Two consequences of the last row are worth knowing. After a long broker outage the whole backlog is published when the broker returns; the subscribers then re-read current data, so a notification is pushed only if it is still unread and its action is still open, while a chat message is pushed whatever its age. And because the failure of an outbox row is a failure to reach RabbitMQ, parking such a row would mean a database-side state or table, not a RabbitMQ queue.
+
+**Open decision (author):** whether realtime signals or outbox rows should get dead-letter handling, and if so after how many attempts or what age, where parked items are kept and who replays or discards them. Nothing is implemented for it and no choice is recorded here.
+
+## 7. How this fits ECS and local development
+
+The core design needs multiple service processes, PostgreSQL and RabbitMQ. It does **not** depend on a particular orchestrator. The cloud deployment is ECS; the earlier K3s deployment has been replaced and the repository no longer contains Kubernetes manifests.
 
 | Environment | A replica is | Networking responsibility |
 |---|---|---|
-| Target ECS deployment | A Chat or Notification task | Gateway/Service Connect reaches a task; each task separately connects to the shared AMQP endpoint. |
-| Existing K3s deployment | A Chat or Notification pod | Kubernetes Service/gateway reaches a pod; each pod separately connects to RabbitMQ. |
+| ECS deployment | A Chat or Notification task | Gateway/Service Connect reaches a task; each task separately connects to the shared AMQP endpoint. |
 | Local development and tests | A service process/container | Existing Compose broker and service databases; tests start two server instances explicitly. |
 
 The newer cloud guide targets a three-node RabbitMQ cluster behind a private NLB and PostgreSQL on RDS. This delivery design can use those endpoints. Durable business queues and database failover remain separate concerns from disposable realtime queues: losing a replica queue is expected and repaired through history recovery. A three-node broker proposal does not, by itself, prove the actual cluster, queue replication or node-replacement procedure has been deployed and tested.
@@ -209,16 +229,18 @@ Docker Compose, the broker definitions and the ECS definitions needed no change:
 
 ## 8. Evidence and release checks
 
-The following results were observed on **9 November 2026** on a **local checkout** of the branch behind [pull request #246](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/246) (head `a7a2201`, which includes `main` at `bdc1d19`). They are not results for remote `main`, for a CI run or for a deployed build, and they replace the counts recorded earlier for the unavailable `codex/` branch.
+The following results were observed on **9 November 2026** on a **local checkout** of the branch behind [pull request #246](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/246) (head `da3b89c`, which includes `main` at `bdc1d19`). They are not results for remote `main`, for a CI run or for a deployed build, and they replace the counts recorded earlier for the unavailable `codex/` branch.
 
 | Check | Observed result |
 |---|---|
 | `npm run typecheck` (all workspaces), `npm run lint`, `npm run ci:validate-tests` | Passed; the matrix reports 20 workspace suites and 4 system-test commands consistent |
-| Affected unit suites | 191 passed, 0 failed, 0 skipped: shared messaging 9, Chat 51, Notification 73, student app 58 |
-| PostgreSQL integration | 24 passed, 0 skipped: Chat 7, Notification 17 |
-| RabbitMQ + PostgreSQL messaging | 20 passed, 0 skipped: Chat 9 (4 existing, 5 cross-replica), Notification 11 (7 existing, 4 cross-replica) |
+| Affected unit suites | 196 passed, 0 failed, 0 skipped: shared messaging 12, Chat 52, Notification 74, student app 58 |
+| PostgreSQL integration | 25 passed, 0 skipped: Chat 7, Notification 18 |
+| RabbitMQ + PostgreSQL messaging | 23 passed, 0 skipped: Chat 10 (4 existing, 6 cross-replica), Notification 13 (7 existing, 6 cross-replica) |
 | Builds | Shared messaging, Chat, Notification and student app built |
 | Supplementary: Notification entry point with the broker application stopped and started | A new socket during startup: refused with 1013, then accepted once the subscriber was ready. `rabbitmqctl stop_app`: the process exited with code 1. After `start_app` and a restart of the service: 1013, then accepted, `/ready` 200 |
+| Supplementary: one unmasked WebSocket frame sent to each real entry point while it was refusing sockets | Chat and Notification stayed up and became ready. With the error listener removed, the Notification process exited with code 1 |
+| Supplementary: the acceptance driver's event burst (created, accepted, picked up, delivered, then completed) replayed against the real Notification entry point | Accepted, picked up and delivered pushed in order; nothing new for the requester after completion; the courier got exactly the completion notice |
 
 The cross-replica suites start two instances of the service code (hub, subscriber and relay each) against one real PostgreSQL schema and one real RabbitMQ vhost, with WebSocket clients on both:
 
@@ -231,19 +253,24 @@ The cross-replica suites start two instances of the service code (hub, subscribe
 | The broker connection is cut through a TCP proxy: the committed message and its intent survive, the queue is recreated and the intent drains | RT2.5 |
 | An order event consumed on Notification A reaches the recipient on B once; an unrelated user receives nothing | RT3.1 |
 | A stale event and an already-read notification are kept as history and never pushed | RT3.3 |
+| A delivery review overtaken by completion while its intent waited is kept as history and not pushed | RT3.3 (second test) |
+| Accepted, picked up and delivered that all commit before any signal is published are each pushed | F5.1 to F5.3 test in the Notification cross-replica suite |
+| A subscriber closed while its reconnect is in flight leaves no queue or broker connection behind | Chat cross-replica suite |
+| A `clientId` of 200 characters is echoed unchanged to the sender and never to the other participant | Chat hub unit test |
 | Read and read-all on A refresh the user's sockets on B and nobody else's | RT3.4 |
 | A client that was offline recovers the missed notification over REST | RT3.5 |
-| A stalled handler attempt is aborted at its deadline; no further attempt starts after cancellation | Shared messaging unit tests |
+| A handler attempt that cannot be interrupted is abandoned at its deadline; an attempt that returns late is not counted as handled; no further attempt starts after cancellation | Shared messaging unit tests |
 | A repeated notification id or moderation notice id produces one display effect; the cache holds 1,000 ids | RT4.1 to RT4.3 (student app unit tests) |
 
 **Limits of this evidence:**
 
 - Environment: Windows 11 with Docker Desktop, Node 22.16.0, PostgreSQL 16.14 and RabbitMQ 3.13.7 in throwaway containers.
 - The browser checks (RT4) exercise the cache and the two rules as pure functions; the React hooks were not driven in a browser.
-- The refusal of new sockets with 1013 lives in the two entry points and has no automated test; it was checked by hand for Notification only (the Chat line is identical).
+- The refusal of new sockets with 1013 and the error listener on every socket live in the two entry points and have no automated test; they were checked by hand as described above.
+- The acceptance job (`npm run test:acceptance` against the Compose stack) could not be run locally: the image builds failed on package downloads. It is covered by CI only.
 - The broker-interruption test cuts the realtime connections of the test instances. In the real entry points a broker outage also ends the business consumer, so the process exits and is restarted, as the supplementary check shows.
 - Not executed: the full `npm test`, the suites of services this change does not touch, Docker image builds, the browser UAT drivers, any ECS rollout, load tests, RabbitMQ cluster failover and OS-level kill drills.
-- CI ran the repository test matrix on Linux for pull request #246 and passed. The counts in the table above are from the local Windows checkout, not from that run.
+- CI ran the repository test matrix and the acceptance job on Linux for pull request #246 and passed on head `da3b89c`. The counts in the table above are from the local Windows checkout, not from that run.
 
 Before calling the deployed feature complete, demonstrate:
 
