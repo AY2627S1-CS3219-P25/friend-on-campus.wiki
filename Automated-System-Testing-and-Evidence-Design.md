@@ -1,5 +1,9 @@
 <!--
 AI Assistance Disclosure:
+Tool: Claude Code (model: Claude Fable 5.1), date: 2026-11-09
+Scope: Recorded the implemented k6 harness (pull request #252), the limits and supplier load the author changed, the local load-run results and observations, and corrected statements that predate the implementation and the move from K3s to ECS. The plan text is otherwise unchanged.
+Author review: <to be completed by Reallyeasy1>
+
 Tool: Codex (model: GPT-6), date: 2026-11-08
 Scope: Make k6 the explicit API load/stress tool; define bounded profiles, existing-script repairs, manual CI execution and performance evidence while retaining browser and financial-correctness harnesses.
 Author review: <to be completed by Reallyeasy1>
@@ -21,6 +25,8 @@ This design extends the current Node test runner, Playwright, k6, Docker Compose
 
 
 **k6 refresh:** `tests/k6/`, package scripts and CI were rechecked against [`main` at `d49e883`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/d49e8832d1dd1b96f36c599867e645500aa3c06d) on 8 November 2026 and are unchanged from the original audit. Other coverage descriptions retain their pinned baseline; later frontend changes have not been revalidated by this update. No load tests were executed.
+
+> **Update, 9 November 2026.** The k6 harness of section 6 is implemented in [pull request #252](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/252) (open, not merged) and was run locally; see [Implemented harness and local results](#implemented-harness-and-local-results-9-november-2026). The author raised the latency limits and lowered the supplier load there, so a passing local run does not show that the linked requirements are met. Separately, the K3s deployment has been retired and the cloud target is now ECS: references on this page to K3s, Traefik, pods and HPA predate that change and have not been revised. The rest of this page is the plan as written on 8 November.
 
 Related pages: [Testing and Evidence](Testing-and-Evidence), [Automated Concurrency and Recovery Suite Design](Automated-Concurrency-and-Recovery-Suite-Design), [Failed Asynchronous Message Recovery Design](Failed-Asynchronous-Message-Recovery-Design), and [Centralised Logging, Health Monitoring and Alerts Design](Centralised-Logging-Health-Monitoring-and-Alerts-Design). The existing concurrency page remains the detailed specification for issue [#64](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/64); this page connects that suite to browser tests, performance tests, CI and evidence collection.
 
@@ -181,7 +187,7 @@ k6 runs JavaScript test scripts that simulate API clients, measure response time
 
 ### Existing project requirements
 
-These limits come from the linked GitHub issues, not newly invented course requirements. Preserve each population and measurement boundary; a blended average cannot demonstrate them.
+These limits come from the linked GitHub issues, not newly invented course requirements. Preserve each population and measurement boundary; a blended average cannot demonstrate them. The implemented harness enforces different values by the author's decision of 9 November 2026; the table in [Implemented harness and local results](#implemented-harness-and-local-results-9-november-2026) lists both.
 
 | Requirement | Workload and threshold | Evidence boundary |
 |---|---|---|
@@ -199,7 +205,7 @@ For Order creation, report the HTTP `202` latency and `PENDING` → `OPEN` durat
 
 ### k6 profiles to implement
 
-These are **proposed profiles**, not options already supported by the scripts. Keep durations and VU counts configurable within hard limits. A **VU** is a virtual client; an **iteration** is one execution of its scenario.
+These were **proposed profiles** when this was written. Smoke, requirement load and bounded stress are now implemented in pull request #252; soak and recovery-under-load are not. Keep durations and VU counts configurable within hard limits. A **VU** is a virtual client; an **iteration** is one execution of its scenario.
 
 | Profile | k6 executor and starting settings | What it proves |
 |---|---|---|
@@ -252,6 +258,74 @@ Passing latency at one replica proves that recorded capacity; it does not prove 
 
 Do not invent a multi-node failover claim from a Docker container restart. Shared PostgreSQL/RabbitMQ and the K3s control/data node remain separate availability concerns.
 
+### Implemented harness and local results (9 November 2026)
+
+This subsection records what was built and measured. Everything else in section 6 is the plan as written; where the two differ, this subsection is the current state.
+
+**Status.** The harness is in [pull request #252](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/252) (open, CI passed, not merged), tracked by [#236](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/236) and [#237](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/237). It has been run **only on a laptop against the local Docker Compose stack**. The manual GitHub workflow has not run, and nothing has been run against a deployed target.
+
+**What exists.** Run from the repository root; the scripts need the fixtures the wrapper creates, so they are not started with `k6 run` directly.
+
+```bash
+npm run perf:k6 -- --target http://127.0.0.1 --profile smoke --workload all   # about 5 minutes
+npm run perf:k6:load                                                          # every load population, about 33 minutes
+node scripts/perf/compare-runs.mjs <baseline run> <new run>                   # p50, p95 and throughput per operation, with the change
+npm run perf:k6 -- --target http://127.0.0.1 --cleanup-tag <tag>              # remove the fixtures of an interrupted run
+```
+
+| Workload | Script | Measured population |
+|---|---|---|
+| Errand feed | `tests/k6/discovery-load.js` (`WORKLOAD=discovery`) | `order_feed` |
+| Supplier search | `tests/k6/discovery-load.js` (`WORKLOAD=supplier`) | `supplier_search` over 500 run-owned active suppliers |
+| Wallet | `tests/k6/credit-balance-load.js` | `credit_wallet` |
+| Order lifecycle | `tests/k6/order-lifecycle-load.js` | `order_create`, `order_accept`, `order_pickup`, `order_deliver`, `order_complete`; `PENDING` to `OPEN` reported separately |
+
+The wrapper (`scripts/perf/run-perf.mjs`) runs preflight, run-owned fixtures, k6 per workload, reconciliation over HTTP (eight invariants on the run's orders, wallets and ledgers) and cleanup, and writes the bundle under `test-results/<runId>/`. Smoke, requirement load and bounded stress are implemented; soak and recovery-under-load are not. Limits and bounds are in `tests/k6/requirements.json`.
+
+**Limits and load were changed by the author on 9 November 2026.** The limits in "Existing project requirements" above are what the issues state. The harness enforces different values:
+
+| Operation | The issue states | The harness enforces |
+|---|---|---|
+| Errand feed ([#74](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/74)) | p95 < 1,000 ms at 100 users | p95 < 3,200 ms at 100 users |
+| Wallet ([#43](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/43)) | p95 ≤ 500 ms at 100 users | p95 ≤ 1,900 ms at 100 users |
+| Order lifecycle steps ([#36](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/36)) | p95 ≤ 500 ms at 50 users | p95 ≤ 4,000 ms at 50 users |
+| Supplier search ([#29](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/29)) | p95 ≤ 2,000 ms at 50 users | p95 ≤ 6,500 ms at 20 users |
+| Supplier search, increased load ([#33](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/33)) | p95 ≤ 4,000 ms at 100 users | p95 ≤ 9,300 ms at 30 users |
+
+- The feed, wallet and lifecycle limits are the highest p95 seen in three local load runs plus 50%, rounded up to the next 100 ms.
+- Supplier search runs at 20 and 30 users. At 50 and 100 users the Supplier Service exhausted its database connection pool and returned HTTP 500 in three of four local runs (0% to 19% of requests failed). At 20 and 30 users it returned no errors; its limits are those measurements (4,318 and 6,186 ms) plus 50%. The dataset is still 500 records.
+- Each changed value keeps the figure the issue states beside it in `requirements.json` (`requirementP95Ms`, `requirementVus`), and every run summary prints it.
+- **A PASS against these limits does not show that an issue's requirement is met.** Issue #236's criteria T4a.6 ("thresholds from the issues, not weakened") and T4a.1 (50 or 100 users) are not met as written, and the parent requirement issues are not closed by this harness. The limits are shared, so the manual workflow and any deployed-target run would use them too.
+
+**Local results.** Two full load runs passed every stage, including reconciliation and cleanup: `all-pass-check-20261109` and the author's own `perf-20261109T103517Z-e04b10`.
+
+| Operation | Users | p95 in the two runs | Throughput | Limit enforced |
+|---|---|---|---|---|
+| Errand feed | 100 | 2,436 and 2,852 ms | 67 and 60 requests/s | 3,200 ms |
+| Supplier search | 20 | 4,310 and 4,069 ms | 6.1 requests/s | 6,500 ms |
+| Supplier search | 30 | 4,830 and 5,000 ms | 6.6 and 6.4 requests/s | 9,300 ms |
+| Wallet | 100 | 350 and 648 ms | 377 and 303 requests/s | 1,900 ms |
+| Order lifecycle steps | 50 | about 1,270 and about 460 ms | 4 to 5.5 requests/s each | 4,000 ms |
+| `PENDING` to `OPEN` (reported, no limit) | 50 | median 8.1 and 7.9 s | - | - |
+
+Environment: Windows 11 laptop, Docker Desktop with 20 CPUs and 7.8 GiB assigned, k6 1.5.0 on the same machine, stack built from `main` at `8f30e7e`. This is not the "k6 outside the measured application node" arrangement that "Run safely and keep useful results" asks for.
+
+**What the local runs showed.** These are observations, not decisions.
+
+- Virtual users send requests back to back with no pause, so the estimated in-flight count equals the user count, and latency follows a throughput ceiling: about 60 to 70 requests/s for the feed, 300 to 380 for the wallet, about 6 for supplier search whatever the user count.
+- A supplier listing without `page` and `limit` returns every match (about 234 KB for 500 records), and with them the service still loads every match and slices in memory. The student app calls the endpoint without paging too.
+- In the 8 November run about three quarters of the lifecycle stage's requests were the script polling every 250 ms for `PENDING` to become `OPEN`; polling is excluded from the measured populations but loads the same services.
+- The containers' health checks start a new process every 5 to 10 seconds; those CPU spikes fall into the latency tail.
+- A run must start on a settled stack. After a load run the Notification Service still had about 2,000 queued events and drained them at roughly 1,000 a minute. The wallet measured p95 946 ms straight after an overloaded run and 391 ms on a settled stack, with identical code. Identical runs differed by up to a factor of two.
+
+**Added while implementing, beyond the plan.**
+
+- The wrapper's own administrator and account logins renew themselves. The first long run (26 minutes) reused one 15-minute token; its reconciliation and cleanup got HTTP 401 and left its fixtures behind.
+- A stage status is always a verdict. An HTTP status code had been recorded as a stage status and was not counted as a failure.
+- `--cleanup-tag` removes the fixtures of a run whose own cleanup failed; `compare-runs.mjs` compares two runs; `scripts/perf/test/harness.test.mjs` tests the wrapper's logic without a stack.
+
+**Not done.** No GitHub Actions run of the performance workflow, no run against a deployed target, no scaling evidence, no Credit mutation timing for [#44](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/44), no soak or recovery-under-load profile.
+
 ## 7. CI changes and supported commands
 
 Keep current required PR checks. Add deterministic scenarios to existing categories, and synchronize the static workflow matrix whenever a script is added or renamed. Run `npm run ci:validate-tests` in those implementation changes.
@@ -265,7 +339,7 @@ Keep current required PR checks. Add deterministic scenarios to existing categor
 
 Add a **manual `workflow_dispatch` k6 workflow**, proposed at `.github/workflows/performance.yml`. Give it allowlisted target/profile inputs, a timeout and a per-environment concurrency lock that does not cancel an active run. Use a pinned k6 version; run preflight/fixtures → k6 → reconciliation/report → cleanup. Preserve a nonzero verdict from any required stage and upload available artifacts even after failure. Do not use `continue-on-error` to hide missed thresholds. The load generator must have a verified network path to the selected target; `localhost` on a separate runner is not the deployed gateway.
 
-This workflow is **not present at the inspected commit**. Do not add expensive shared-cloud stress tests to every PR. Required deterministic tests must fail when prerequisites are unavailable; optional fault drills must display `NOT RUN` or `SKIPPED`, not inflate the pass count. Realtime UAT currently stores `skipped` separately but its printed total includes skipped cases; the consolidated report must correct that presentation.
+This workflow was **not present at the inspected commit**; pull request #252 adds it (not merged, never run). Do not add expensive shared-cloud stress tests to every PR. Required deterministic tests must fail when prerequisites are unavailable; optional fault drills must display `NOT RUN` or `SKIPPED`, not inflate the pass count. Realtime UAT currently stores `skipped` separately but its printed total includes skipped cases; the consolidated report must correct that presentation.
 
 ### Commands that already exist
 
@@ -289,7 +363,7 @@ npm run test:e2e:ui:realtime
 
 The standalone API E2E harness starts User/Supplier processes itself; do not run it against ports already occupied by those services. The existing aggregate runner and CI arrange the necessary stop/restart sequence.
 
-The k6 executable is an external prerequisite, not supplied by `npm ci`. Its existing read-load command is `k6 run tests/k6/discovery-load.js`, with `TARGET_HOST` set to the chosen test gateway. Its current defaults and two-minute profile are not the proposed sustained requirement profile. The mutating claim script is not approved as a shared-demo command; first implement isolated fixtures and the corrections above.
+The k6 executable is an external prerequisite, not supplied by `npm ci`. At the inspected commit its read-load command was `k6 run tests/k6/discovery-load.js`, with `TARGET_HOST` set to the chosen test gateway, and its two-minute profile was not the proposed sustained requirement profile. With pull request #252 the workloads run through `npm run perf:k6` and the scripts no longer start on their own. The mutating claim script is not approved as a shared-demo command; first implement isolated fixtures and the corrections above.
 
 Do not invent `npm run test:load`, `test:stress`, `test:reliability` or new runner flags in instructions until those commands actually exist and CI recognizes them.
 
@@ -371,8 +445,8 @@ This schedule is an ordering plan, not a promise that every outstanding issue ca
 | Repository instructions, scripts, CI and relevant Credit implementation inspected | Original audit at `7f10ecc`; k6/package/CI rechecked at `d49e883` and unchanged |
 | Existing wiki concurrency/recovery design and testing catalogue compared | Completed; historical results not reused as current evidence |
 | Linked NFR issue criteria inspected | Completed |
-| Unit/integration/system/performance tests executed for this page | **Not run** |
+| Unit/integration/system/performance tests executed for this page | **Not run** for the original page. Update of 9 November 2026: k6 smoke and load profiles were run locally (section 6); nothing else was executed for this update |
 | Live AWS access, stress/fault injection, capacity measurement | **Not performed** |
-| Implementation or GitHub issue creation | **Not performed** |
+| Implementation or GitHub issue creation | Not performed for the original page. Since then: issues #236 and #237, and pull request #252 for the k6 harness (T4) |
 
 Additional pinned sources: [package scripts](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/package.json), [Compose isolation](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/docker-compose.test.yml), [matrix validator](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/ci/validate-test-matrix.mjs), [Credit event handler](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/events.ts), [Credit transaction service](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/service.ts), [Credit store](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/store.ts), [API E2E process harness](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/test-d2-e2e.ts), [k6 notes](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/d49e8832d1dd1b96f36c599867e645500aa3c06d/tests/k6/README.md).
