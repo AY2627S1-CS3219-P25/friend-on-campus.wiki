@@ -1,7 +1,7 @@
 <!--
 AI Assistance Disclosure:
 Tool: Claude Code (model: Claude Fable 5.1), date: 2026-11-09
-Scope: Recorded the implemented k6 harness (pull request #252), the limits and supplier load the author changed, the local load-run results and observations, and corrected statements that predate the implementation and the move from K3s to ECS. The plan text is otherwise unchanged.
+Scope: Recorded the implemented k6 harness (pull request #252), the limits and supplier load the author changed, the local load-run results and observations, and corrected statements that predate the implementation and the move from K3s to ECS. The plan text is otherwise unchanged. Later the same day: recorded the merge of pull request #252, the review changes made before the merge (commit 8079293), issue #253, and the current state of issues #236 and #237 and of the manual workflow.
 Author review: <to be completed by Reallyeasy1>
 
 Tool: Codex (model: GPT-6), date: 2026-11-08
@@ -26,7 +26,7 @@ This design extends the current Node test runner, Playwright, k6, Docker Compose
 
 **k6 refresh:** `tests/k6/`, package scripts and CI were rechecked against [`main` at `d49e883`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/d49e8832d1dd1b96f36c599867e645500aa3c06d) on 8 November 2026 and are unchanged from the original audit. Other coverage descriptions retain their pinned baseline; later frontend changes have not been revalidated by this update. No load tests were executed.
 
-> **Update, 9 November 2026.** The k6 harness of section 6 is implemented in [pull request #252](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/252) (open, not merged) and was run locally; see [Implemented harness and local results](#implemented-harness-and-local-results-9-november-2026). The author raised the latency limits and lowered the supplier load there, so a passing local run does not show that the linked requirements are met. Separately, the K3s deployment has been retired and the cloud target is now ECS: references on this page to K3s, Traefik, pods and HPA predate that change and have not been revised. The rest of this page is the plan as written on 8 November.
+> **Update, 9 November 2026.** The k6 harness of section 6 is implemented in [pull request #252](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/252) (merged into `main` on 9 November 2026 as [`b989758`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/b989758)) and was run locally; see [Implemented harness and local results](#implemented-harness-and-local-results-9-november-2026). The author raised the latency limits and lowered the supplier load there, so a passing local run does not show that the linked requirements are met. Separately, the K3s deployment has been retired and the cloud target is now ECS: references on this page to K3s, Traefik, pods and HPA predate that change and have not been revised. The rest of this page is the plan as written on 8 November.
 
 Related pages: [Testing and Evidence](Testing-and-Evidence), [Automated Concurrency and Recovery Suite Design](Automated-Concurrency-and-Recovery-Suite-Design), [Failed Asynchronous Message Recovery Design](Failed-Asynchronous-Message-Recovery-Design), and [Centralised Logging, Health Monitoring and Alerts Design](Centralised-Logging-Health-Monitoring-and-Alerts-Design). The existing concurrency page remains the detailed specification for issue [#64](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/64); this page connects that suite to browser tests, performance tests, CI and evidence collection.
 
@@ -205,7 +205,7 @@ For Order creation, report the HTTP `202` latency and `PENDING` → `OPEN` durat
 
 ### k6 profiles to implement
 
-These were **proposed profiles** when this was written. Smoke, requirement load and bounded stress are now implemented in pull request #252; soak and recovery-under-load are not. Keep durations and VU counts configurable within hard limits. A **VU** is a virtual client; an **iteration** is one execution of its scenario.
+These were **proposed profiles** when this was written. Smoke, requirement load and bounded stress are now implemented (pull request #252, merged); soak and recovery-under-load are not. Keep durations and VU counts configurable within hard limits. A **VU** is a virtual client; an **iteration** is one execution of its scenario.
 
 | Profile | k6 executor and starting settings | What it proves |
 |---|---|---|
@@ -262,7 +262,7 @@ Do not invent a multi-node failover claim from a Docker container restart. Share
 
 This subsection records what was built and measured. Everything else in section 6 is the plan as written; where the two differ, this subsection is the current state.
 
-**Status.** The harness is in [pull request #252](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/252) (open, CI passed, not merged), tracked by [#236](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/236) and [#237](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/237). It has been run **only on a laptop against the local Docker Compose stack**. The manual GitHub workflow has not run, and nothing has been run against a deployed target.
+**Status (9 November 2026, 22:15 SGT).** The harness is on `main`: [pull request #252](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/pull/252) was merged on 9 November 2026 at 20:42 SGT as [`b989758`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/b989758), and CI passed on that commit. The merge closed [#237](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/237) (manual workflow and evidence bundle); [#236](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/236) (load profiles and thresholds) is still open. The harness has been run **only on a laptop against the local Docker Compose stack**. The manual GitHub workflow can be dispatched now that it is on `main`; it has not run, and nothing has been run against a deployed target. The same pull request also carried an unrelated student-app fix (feed zone tabs), which this page does not describe.
 
 **What exists.** Run from the repository root; the scripts need the fixtures the wrapper creates, so they are not started with `k6 run` directly.
 
@@ -293,11 +293,11 @@ The wrapper (`scripts/perf/run-perf.mjs`) runs preflight, run-owned fixtures, k6
 | Supplier search, increased load ([#33](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/33)) | p95 ≤ 4,000 ms at 100 users | p95 ≤ 9,300 ms at 30 users |
 
 - The feed, wallet and lifecycle limits are the highest p95 seen in three local load runs plus 50%, rounded up to the next 100 ms.
-- Supplier search runs at 20 and 30 users. At 50 and 100 users the Supplier Service exhausted its database connection pool and returned HTTP 500 in three of four local runs (0% to 19% of requests failed). At 20 and 30 users it returned no errors; its limits are those measurements (4,318 and 6,186 ms) plus 50%. The dataset is still 500 records.
+- Supplier search runs at 20 and 30 users. At 50 and 100 users the Supplier Service exhausted its database connection pool and returned HTTP 500 in three of four local runs (0% to 19% of requests failed). At 20 and 30 users it returned no errors; its limits are those measurements (4,318 and 6,186 ms) plus 50%. The dataset is still 500 records. [#253](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/253) (open) tracks moving supplier sorting and pagination into PostgreSQL so that #29 and #33 can be tested at 50 and 100 users.
 - Each changed value keeps the figure the issue states beside it in `requirements.json` (`requirementP95Ms`, `requirementVus`), and every run summary prints it.
-- **A PASS against these limits does not show that an issue's requirement is met.** Issue #236's criteria T4a.6 ("thresholds from the issues, not weakened") and T4a.1 (50 or 100 users) are not met as written, and the parent requirement issues are not closed by this harness. The limits are shared, so the manual workflow and any deployed-target run would use them too.
+- **A PASS against these limits does not show that an issue's requirement is met.** Issue #236's criteria T4a.6 ("thresholds from the issues, not weakened") and T4a.1 (50 or 100 users) are not met as written; #236 remains open after the merge, and the parent requirement issues are not closed by this harness. The limits are shared, so the manual workflow and any deployed-target run would use them too.
 
-**Local results.** Two full load runs passed every stage, including reconciliation and cleanup: `all-pass-check-20261109` and the author's own `perf-20261109T103517Z-e04b10`.
+**Local results.** Two full load runs passed every stage, including reconciliation and cleanup: `all-pass-check-20261109` and the author's own `perf-20261109T103517Z-e04b10`. Both were made before the review changes listed below; no load run on the merged code is recorded here.
 
 | Operation | Users | p95 in the two runs | Throughput | Limit enforced |
 |---|---|---|---|---|
@@ -324,7 +324,15 @@ Environment: Windows 11 laptop, Docker Desktop with 20 CPUs and 7.8 GiB assigned
 - A stage status is always a verdict. An HTTP status code had been recorded as a stage status and was not counted as a failure.
 - `--cleanup-tag` removes the fixtures of a run whose own cleanup failed; `compare-runs.mjs` compares two runs; `scripts/perf/test/harness.test.mjs` tests the wrapper's logic without a stack.
 
-**Not done.** No GitHub Actions run of the performance workflow, no run against a deployed target, no scaling evidence, no Credit mutation timing for [#44](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/44), no soak or recovery-under-load profile.
+**Changed in review before the merge** (commit [`8079293`](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/commit/8079293), by yanhwee).
+
+- Each k6 script takes its baseline user count from `tests/k6/requirements.json` by workload name; the number is no longer repeated in the script.
+- The two supplier limit entries each carry their own `requiredVus` (20 for the #29 entry, 30 for the #33 entry), and the report checks the observed concurrency against the entry that applies. Before, both populations were checked against the operation's single figure of 20.
+- The smoke profile's `gracefulStop` is 30 seconds instead of 10, so order-lifecycle iterations already in flight can finish.
+- The wrapper's self-tests (now 9) run in CI's `test-config` job on every pull request.
+- `requirements.json` and `tests/k6/README.md` refer to #253 for the supplier load.
+
+**Not done.** No GitHub Actions run of the performance workflow (it is on `main` and has zero runs), no load run recorded on the merged code, no run against a deployed target, no scaling evidence, no Credit mutation timing for [#44](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/issues/44), no soak or recovery-under-load profile.
 
 ## 7. CI changes and supported commands
 
@@ -339,7 +347,7 @@ Keep current required PR checks. Add deterministic scenarios to existing categor
 
 Add a **manual `workflow_dispatch` k6 workflow**, proposed at `.github/workflows/performance.yml`. Give it allowlisted target/profile inputs, a timeout and a per-environment concurrency lock that does not cancel an active run. Use a pinned k6 version; run preflight/fixtures → k6 → reconciliation/report → cleanup. Preserve a nonzero verdict from any required stage and upload available artifacts even after failure. Do not use `continue-on-error` to hide missed thresholds. The load generator must have a verified network path to the selected target; `localhost` on a separate runner is not the deployed gateway.
 
-This workflow was **not present at the inspected commit**; pull request #252 adds it (not merged, never run). Do not add expensive shared-cloud stress tests to every PR. Required deterministic tests must fail when prerequisites are unavailable; optional fault drills must display `NOT RUN` or `SKIPPED`, not inflate the pass count. Realtime UAT currently stores `skipped` separately but its printed total includes skipped cases; the consolidated report must correct that presentation.
+This workflow was **not present at the inspected commit**; pull request #252 added it, and it has been on `main` since 9 November 2026 (never run). Do not add expensive shared-cloud stress tests to every PR. Required deterministic tests must fail when prerequisites are unavailable; optional fault drills must display `NOT RUN` or `SKIPPED`, not inflate the pass count. Realtime UAT currently stores `skipped` separately but its printed total includes skipped cases; the consolidated report must correct that presentation.
 
 ### Commands that already exist
 
@@ -447,6 +455,6 @@ This schedule is an ordering plan, not a promise that every outstanding issue ca
 | Linked NFR issue criteria inspected | Completed |
 | Unit/integration/system/performance tests executed for this page | **Not run** for the original page. Update of 9 November 2026: k6 smoke and load profiles were run locally (section 6); nothing else was executed for this update |
 | Live AWS access, stress/fault injection, capacity measurement | **Not performed** |
-| Implementation or GitHub issue creation | Not performed for the original page. Since then: issues #236 and #237, and pull request #252 for the k6 harness (T4) |
+| Implementation or GitHub issue creation | Not performed for the original page. Since then: issues #236 (open) and #237 (closed), pull request #252 for the k6 harness (T4, merged 9 November 2026), and issue #253 for the supplier load (open) |
 
 Additional pinned sources: [package scripts](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/package.json), [Compose isolation](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/docker-compose.test.yml), [matrix validator](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/ci/validate-test-matrix.mjs), [Credit event handler](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/events.ts), [Credit transaction service](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/service.ts), [Credit store](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/services/credit-service/src/credits/store.ts), [API E2E process harness](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/7f10eccb57145e3df42f09aff6801b453d8742ce/scripts/test-d2-e2e.ts), [k6 notes](https://github.com/AY2627S1-CS3219-P25/friend-on-campus/blob/d49e8832d1dd1b96f36c599867e645500aa3c06d/tests/k6/README.md).
